@@ -93,8 +93,18 @@ export interface FolderInfo {
 export interface EmailPageResponse {
   emails: EmailSummary[]
   total: number
-  /** Number of conversation rows; only filled by the folder thread pager. */
+  /**
+   * Rows the page carries; only filled by the folder thread pager. It is the
+   * number of conversations known to the cache, NOT a page bound — older pages
+   * are fetched on demand, so use `has_more` for the pager.
+   */
   thread_total?: number
+  /**
+   * The folder holds at least one conversation after this page. This is the only
+   * page bound the folder pager may use: only the backend knows how far it has
+   * walked into the mailbox.
+   */
+  has_more?: boolean
   /** True when the backend served this page from its cache without dialing IMAP. */
   from_cache?: boolean
   /**

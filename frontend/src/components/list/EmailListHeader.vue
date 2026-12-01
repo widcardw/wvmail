@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Editable } from '@ark-ui/vue/editable'
 import { Pagination } from '@ark-ui/vue/pagination'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from '~/i18n'
 
 const props = defineProps<{
@@ -14,7 +14,18 @@ const props = defineProps<{
   total: number
   pageSize: number
   page: number
+  /**
+   * The backend reports a next page even when the conversation count is still
+   * growing (the cache only knows the pages it has fetched so far). Until the
+   * next page has been loaded, the pager must offer at least one more.
+   */
+  hasMore?: boolean
 }>()
+
+/** Pagination.Root needs a count; past the last loaded page it is a placeholder. */
+const paginationCount = computed(() =>
+  props.hasMore && props.page >= props.pageCount ? (props.page + 1) * props.pageSize : props.total,
+)
 
 const emit = defineEmits<{
   refresh: []
@@ -70,7 +81,7 @@ function onPageCommit(details: unknown) {
     <span class="spacer" />
     <Pagination.Root
       v-if="pageCount > 1"
-      :count="total"
+      :count="paginationCount"
       :page-size="pageSize"
       :page="page"
       :sibling-count="1"

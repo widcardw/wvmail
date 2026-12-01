@@ -65,7 +65,14 @@ function isSelected(email: EmailThreadRow): boolean {
 const pageCount = computed(() => {
   const total = accountsStore.currentTotal
   const ps = accountsStore.pageSize
-  return total > 0 ? Math.ceil(total / ps) : 1
+  let pages = total > 0 ? Math.ceil(total / ps) : 1
+  // Folder pages are conversations, and the count only covers the messages the
+  // cache has fetched. The backend's has_more is the one signal that older mail
+  // exists, so it must never be hidden behind the cached conversation count.
+  if (accountsStore.currentHasMore) {
+    pages = Math.max(pages, accountsStore.currentPage + 1)
+  }
+  return pages
 })
 
 const folderDisplay = computed(() => {
@@ -153,6 +160,7 @@ function handleClick(email: EmailThreadRow) {
       :total="accountsStore.currentTotal"
       :page-size="accountsStore.pageSize"
       :page="accountsStore.currentPage"
+      :has-more="accountsStore.currentHasMore"
       @refresh="
         accountsStore.smartFolder === 'starred'
           ? accountsStore.refreshStarred()

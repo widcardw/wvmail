@@ -54,8 +54,22 @@ export const useAccountsStore = defineStore('accounts', () => {
   const emailsByFolder = ref<Record<string, EmailSummary[]>>({})
   const emailTotalByFolder = ref<Record<string, number>>({})
   const threadTotalByFolder = ref<Record<string, number>>({})
+  /**
+   * account:folder → whether the backend reported a conversation after the loaded
+   * page (EmailPageResponse.has_more). This — not the cached conversation count —
+   * is what the pager uses for folder pages: the cache only knows the messages it
+   * has fetched, so a mailbox whose older pages were never opened looked like it
+   * had one page and the list could not page back at all.
+   */
+  const hasMoreByFolder = ref<Record<string, boolean>>({})
   const currentPageByFolder = ref<Record<string, number>>({})
   const pageSize = 20
+  /**
+   * Smart folders merge one folder per account, so they are fetched in blocks of
+   * this size and are capped: an aggregate view is a shortcut, not a full mirror.
+   */
+  const SMART_FOLDER_PAGE = 50
+  const SMART_FOLDER_MAX = 200
   const selectedAccountId = ref<string | null>(null)
   const selectedFolder = ref<string | null>(null)
 
@@ -72,6 +86,12 @@ export const useAccountsStore = defineStore('accounts', () => {
   const mailTagFilterIDs = ref<string[]>([])
   const smartTagFilterEmails = ref<EmailSummary[]>([])
   const smartTagFilterTotal = ref(0)
+  /**
+   * Whether the smart folder loaded at least one more page's worth of mail than
+   * it shows. Each account contributes one folder page, so a folder holding more
+   * mail than that page is only visible by asking for a later page.
+   */
+  const smartHasMore = ref(false)
   /** Latest aggregate-view request; switching views invalidates older results. */
   let smartFolderRequestId = 0
   let smartTagFilterRequestId = 0
@@ -183,7 +203,9 @@ export const useAccountsStore = defineStore('accounts', () => {
   const currentTotal = computed(() => {
     if (searchStore.searchActive) return searchStore.searchTotal
     if (smartFolder.value) {
-      return tagFilterActive.value ? smartTagFilterTotal.value : smartEmails.value.length
+      // A smart folder shows the current page; the loaded rows may span several.
+      if (tagFilterActive.value) return smartTagFilterTotal.value
+      return Math.min(smartEmails.value.length, smartCurrentPage.value * pageSize)
     }
     const key = `${selectedAccountId.value}:${selectedFolder.value}`
     // Tag-filtered folder queries are paginated by message, like search and
@@ -193,6 +215,14 @@ export const useAccountsStore = defineStore('accounts', () => {
     // (threads), not messages. Search and aggregate views keep the message
     // total above.
     return threadTotalByFolder.value[key] ?? emailTotalByFolder.value[key] ?? 0
+  })
+
+  /** Whether the open folder lists another page after this one. */
+  const currentHasMore = computed(() => {
+    if (searchStore.searchActive) return false
+    if (smartFolder.value) return !tagFilterActive.value && smartHasMore.value
+    const key = `${selectedAccountId.value}:${selectedFolder.value}`
+    return hasMoreByFolder.value[key] === true
   })
 
   const currentPage = computed(() => {
@@ -565,14 +595,26 @@ export const useAccountsStore = defineStore('accounts', () => {
       if (!folderRequestIsCurrent(key, requestId)) return false
       const total = resp?.total ?? 0
       const rowTotal = activeTagIDs.length ? total : (resp?.thread_total ?? total)
-      const maxPages = rowTotal > 0 ? Math.ceil(rowTotal / ps) : 1
-      if (page > maxPages) {
-        await loadEmails(account, folder, maxPages, ps)
+      if (activeTagIDs.length) {
+        // Tag-filtered pages are messages from one cached set: their total is exact.
+        const maxPages = total > 0 ? Math.ceil(total / ps) : 1
+        if (page > maxPages) {
+          await loadEmails(account, folder, maxPages, ps)
+          return true
+        }
+      } else if ((resp?.emails ?? []).length === 0 && page > 1) {
+        // Past the end of a folder list. The backend has just walked the mailbox
+        // in, so the previous page is the real last one.
+        hasMoreByFolder.value[key] = false
+        await loadEmails(account, folder, page - 1, ps)
         return true
       }
       emailsByFolder.value[key] = resp?.emails ?? []
       emailTotalByFolder.value[key] = total
-      if (!activeTagIDs.length) threadTotalByFolder.value[key] = rowTotal
+      if (!activeTagIDs.length) {
+        threadTotalByFolder.value[key] = rowTotal
+        hasMoreByFolder.value[key] = resp?.has_more ?? false
+      }
       currentPageByFolder.value[key] = page
       const fromCache = resp?.from_cache ?? false
       // A page the backend had to fetch is fresh; remember when, so the
@@ -629,12 +671,20 @@ export const useAccountsStore = defineStore('accounts', () => {
       if (!folderRequestIsCurrent(key, requestId)) return
       const total = resp?.total ?? 0
       const rowTotal = tagFiltered ? total : (resp?.thread_total ?? total)
-      const maxPages = rowTotal > 0 ? Math.ceil(rowTotal / pageSize) : 1
-      const next = Math.max(1, Math.min(cur, maxPages))
+      // Tag-filtered pages are exact message counts; folder pages are bounded by
+      // the backend's has_more, so the page on screen is never clamped to the
+      // number of conversations the cache happens to hold.
+      const maxPages = tagFiltered && rowTotal > 0 ? Math.ceil(rowTotal / pageSize) : 0
+      const next = maxPages > 0 ? Math.max(1, Math.min(cur, maxPages)) : cur
       folderFetchedAt[key] = Date.now()
       recordSnapshot(key, resp)
       if (tagFiltered) {
         await loadEmails(account, folder, cur)
+      } else if ((resp?.emails ?? []).length === 0 && cur > 1) {
+        // The page we were on no longer exists (mail was deleted elsewhere): the
+        // backend has just walked the list in, so fall back to the last page.
+        hasMoreByFolder.value[key] = false
+        await loadEmails(account, folder, cur - 1)
       } else if (next !== cur) {
         // The list shrank below the page we were on; the refresh response
         // belongs to the old page, so load the clamped page instead of showing
@@ -649,12 +699,14 @@ export const useAccountsStore = defineStore('accounts', () => {
         emailsByFolder.value[key] = clamped?.emails ?? []
         emailTotalByFolder.value[key] = clamped?.total ?? 0
         threadTotalByFolder.value[key] = clamped?.thread_total ?? clamped?.total ?? 0
+        hasMoreByFolder.value[key] = clamped?.has_more ?? false
         currentPageByFolder.value[key] = next
         recordSnapshot(key, clamped)
       } else {
         emailsByFolder.value[key] = resp?.emails ?? []
         emailTotalByFolder.value[key] = total
         threadTotalByFolder.value[key] = rowTotal
+        hasMoreByFolder.value[key] = resp?.has_more ?? false
         currentPageByFolder.value[key] = next
       }
       if (announce) feedback.success(i18n('mail.refreshed'))
@@ -749,12 +801,14 @@ export const useAccountsStore = defineStore('accounts', () => {
               }
               const total = resp?.total ?? 0
               const rowTotal = resp?.thread_total ?? total
-              const maxPages = rowTotal > 0 ? Math.ceil(rowTotal / pageSize) : 1
-              const page = Math.min(Math.max(1, want), maxPages)
+              // The page on screen stays put; only an empty page means the list
+              // shrank below it (the cached conversation count is not a bound).
+              const page = (resp?.emails ?? []).length === 0 && want > 1 ? want - 1 : want
               if (page === want) {
                 emailsByFolder.value[key] = resp?.emails ?? []
                 emailTotalByFolder.value[key] = total
                 threadTotalByFolder.value[key] = rowTotal
+                hasMoreByFolder.value[key] = resp?.has_more ?? false
                 currentPageByFolder.value[key] = page
               } else {
                 // our page is now beyond the last page (list shrank) -> show last page
@@ -763,6 +817,7 @@ export const useAccountsStore = defineStore('accounts', () => {
                   emailsByFolder.value[key] = p2?.emails ?? []
                   emailTotalByFolder.value[key] = p2?.total ?? 0
                   threadTotalByFolder.value[key] = p2?.thread_total ?? p2?.total ?? 0
+                  hasMoreByFolder.value[key] = p2?.has_more ?? false
                   currentPageByFolder.value[key] = page
                   recordSnapshot(key, p2)
                 })
@@ -1305,6 +1360,11 @@ export const useAccountsStore = defineStore('accounts', () => {
     if (!account || !folder) return
     const key = `${account.ID}:${folder}`
     currentPageByFolder.value[key] = page
+    // The list says "page N" straight away, but the cache may not hold that page
+    // yet. `hasMoreByFolder` still describes the page before this jump, so ask the
+    // backend again instead of painting a stale "no more pages" onto a page the
+    // pager already offered.
+    hasMoreByFolder.value[key] = true
     loadEmails(account, folder, page)
   }
 
@@ -1491,6 +1551,10 @@ export const useAccountsStore = defineStore('accounts', () => {
         if (stale.length) void refreshFlaggedAccounts(stale, requestId)
       } else {
         const all: EmailSummary[] = []
+        // The pager offers a next page while any folder had more mail; asking for
+        // it loads the next page of every folder instead of clamping back.
+        const wantedPages = Math.max(1, smartCurrentPage.value)
+        let more = false
         for (const account of accounts.value) {
           let folders = foldersByAccount.value[account.ID]
           if (!folders) {
@@ -1505,26 +1569,37 @@ export const useAccountsStore = defineStore('accounts', () => {
           }
           const match = folders.find((f) => folderMatchesType(f.name, smartType))
           if (!match) continue
-          const resp: EmailPageResponse | null = await EmailService.ListEmails(
-            account,
-            match.name,
-            1,
-            200,
-          )
-          if (!smartFolderRequestIsCurrent(requestId, smartType)) return
-          if (resp?.emails) {
+          const meta = folderStatusByAccount.value[account.ID]?.[match.name]
+          // Page the folder until the requested aggregate page is covered, within
+          // the aggregate limit that keeps one smart folder bounded.
+          for (let folderPage = 1; folderPage <= wantedPages; folderPage++) {
+            const resp: EmailPageResponse | null = await EmailService.ListEmails(
+              account,
+              match.name,
+              folderPage,
+              SMART_FOLDER_PAGE,
+            )
+            if (!smartFolderRequestIsCurrent(requestId, smartType)) return
+            const rows = resp?.emails ?? []
             // Attach account/folder metadata for opening emails from smart folder
-            for (const email of resp.emails) {
+            for (const email of rows) {
               email.account_id = account.ID
               email.folder_name = match.name
             }
-            all.push(...resp.emails)
+            all.push(...rows)
+            if (resp?.has_more) more = true
+            if (rows.length < SMART_FOLDER_PAGE) break
+            if (meta && meta.messages > 0 && folderPage * SMART_FOLDER_PAGE >= meta.messages) {
+              break
+            }
+            if (folderPage * SMART_FOLDER_PAGE >= SMART_FOLDER_MAX) break
           }
         }
         if (!smartFolderRequestIsCurrent(requestId, smartType)) return
         // Sort by date descending across all accounts
         all.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
         smartEmails.value = all
+        smartHasMore.value = more
       }
       if (tagFilterActive.value) await loadSmartTagFilteredPage(1, requestId)
     } catch (e) {
@@ -1627,6 +1702,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     currentEmails,
     currentListRows,
     currentTotal,
+    currentHasMore,
     currentPage,
     pageSize,
     smartFolder,

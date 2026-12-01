@@ -244,9 +244,19 @@ type EmailPageResponse struct {
 	// ThreadTotal is the number of conversation rows known for the folder. It is
 	// only filled by ListThreadPage / RefreshThreadPage; the message-oriented
 	// endpoints leave it at zero so callers can keep treating Total as the row
-	// count. The frontend uses it for folder pagination, where one row is one
-	// conversation rather than one message.
+	// count.
+	//
+	// It is deliberately NOT a page count. The cache fills newest-first, one page
+	// per fetch, so a mailbox whose older pages were never opened reports a
+	// ThreadTotal that only covers the pages fetched so far (and pages below the
+	// boundary once the fetch loop got that far). A pager that divided it by the
+	// page size capped real mailboxes at one or two pages; see HasMore.
 	ThreadTotal int `json:"thread_total"`
+	// HasMore says that the folder holds at least one conversation row after the
+	// last row of this page, so the pager can offer a next page. It is the only
+	// page bound the frontend may use for folder pages, because only the backend
+	// knows how far the cache has walked into the mailbox.
+	HasMore bool `json:"has_more"`
 	// FromCache tells the caller whether this page came from the local cache
 	// without talking to the server. The frontend uses it to decide whether a
 	// folder it just opened still needs revalidating (see openFolder in
@@ -484,9 +494,11 @@ func (s *EmailService) fetchAndCacheMessagePage(
 	// arrival order is not date order (a forwarded message keeps its original
 	// Date header), so the page is ordered on the parsed instant.
 	sortEmailsNewestFirst(summaries)
-	// The cache read below normally decorates the full folder, but keep the raw
-	// page usable too when that read fails.
-	applyEmailThreads(summaries)
+	// Thread IDs and counters are NOT computed here. This page is a slice of the
+	// folder: a conversation spanning the page boundary is half here and half in
+	// an older page, so grouping one page would split it into two rows. Every
+	// list path decorates the full folder through LoadEmails /
+	// LoadCachedThreadPage, which group the merged cache instead.
 
 	// SaveEmails merges by UID without removing older rows, so paging to an
 	// earlier page keeps those in the cache.
@@ -494,6 +506,10 @@ func (s *EmailService) fetchAndCacheMessagePage(
 		slog.Warn("cache: failed to cache emails", "account", account, "folder", folder, "error", err)
 	} else {
 		s.notifyMailCached(account, folder, summaries)
+		// Reading an older page reports the mailbox's current size just as well as
+		// page 1 does, so the total is recorded for every page. A total left over
+		// from the first fetch made later pages believe the rows they had just
+		// written were not cached.
 		uidNext := uint32(mbox.UIDNext)
 		if page > 1 && isInbox(folder) {
 			uidNext = priorMeta.UIDNext

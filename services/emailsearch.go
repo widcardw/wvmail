@@ -14,9 +14,13 @@ func (s *EmailService) SearchEmails(query EmailSearchQuery, page, pageSize int) 
 		return nil, fmt.Errorf("search emails failed: %w", err)
 	}
 	page, pageSize = normalizePage(page, pageSize)
+	// Search never dials IMAP (there is no server-side SEARCH fallback), so the
+	// answer is a cache read like the tag-filtered listing. Reporting it lets the
+	// UI treat it as such instead of as a page that just came off the server.
 	return &EmailPageResponse{
-		Emails: paginateSlices(emails, page, pageSize),
-		Total:  len(emails),
+		Emails:    paginateSlices(emails, page, pageSize),
+		Total:     len(emails),
+		FromCache: true,
 	}, nil
 }
 

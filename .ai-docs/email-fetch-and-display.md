@@ -149,12 +149,45 @@ ListEmails（缓存优先）          FetchEmail（缓存优先）
 
 **谁决定要不要拦**：判定（`IsSuspicious`）始终由服务端算，客户端只决定「要不要先折叠」。这个决定是 `Settings → 安全` 的「可疑邮件智能拦截」（配置键 `scan_external_safety`，默认开）：`EmailDetail.vue` 用 `isSpamGated(isSuspicious, intercept, revealed)`（`composables/mail-safety.ts`）算一次 `spamGated`，门禁条 / 正文 / 附件 / 翻译结果 / 两条净化提示条全读它——原先这六处各自重复 `detail.is_suspicious && !suspiciousRevealed`，开关只要漏掉一处就会出现「正文放行了但附件还藏着」。**这个开关此前是死的**：`ScanExternalSafety` 只被写进 YAML、没有任何代码读过，所以门禁实际上是「无条件」的（开关放在 `Settings → 关于` 里，看起来像在工作）。关掉它 = 垃圾邮件直接显示，远程内容开关仍然独立生效。
 
+### 2.4d 会话分页：`has_more` 是唯一的页码依据（2026-12 修）
+
+**症状**：Foxmail、SZU 邮箱打开后只显示最近一页，翻不动；单页里最早就是 11-08，找不到 10 月及更早的邮件。
+
+**成因**：前端用 `ceil(thread_total / pageSize)` 当文件夹总页数。`thread_total` 是**缓存里已加载的会话数**，而缓存按需从新到旧逐页抓取，所以它最多比「已翻到的页」多几行。那 25 封邮件的 Foxmail INBOX 里 `ceil(25/20)` 是 2，翻到第 2 页后 `thread_total` 仍是 25，`currentPage` 又被夹回去 —— 页数恒为 1~2，10 月的邮件从未被请求。
+
+**改法**：
+
+| 位置 | 改动 |
+|---|---|
+| `services/emailservice.go` `EmailPageResponse` | 新增 `HasMore bool`（`has_more`）；`ThreadTotal` 降级为「本页会话行数」，明确不再当页码用 |
+| `services/emailthreadpage.go` `threadRange` | `has_more = 本页行数 == pageSize`：整页就说明还有更旧的；不满页说明缓存已到底 |
+| `services/emailthreadpage.go` `threadPageIsReady` | 从「多 1 行才能答」改成「缓存行越过页边界即可答」，翻页在缓存内完成，不再每次拨 IMAP 重抓第 1 页 |
+| `services/emailthreadpage.go` `threadPageOn` | 抓取按「最远翻到 page+1」限定，只在缓存不足时前进一页 |
+| `services/emailservice.go` `fetchAndCacheMessagePage` | `FolderMeta.Total` **每页都写**（原先只写 page 1，导致「缓存是否完整」永远为假）；不再对单页做会话分组（跨页对话会被拆成两行） |
+| `services/emailsearch.go` | `SearchEmails` 补 `FromCache: true` |
+| `frontend/src/stores/accounts.ts` | 新增 `hasMoreByFolder` / `currentHasMore`；`loadEmails`、`refreshFolder`、`emails-synced` 三条路径删掉 `ceil(total/ps)` 钳制，只在「目标页为空」时回退一页；`goToPage` 先把 `has_more` 置真再请求，避免用上一页的“没有更多”盖住已给出的下一页 |
+| `frontend/src/components/list/EmailList.vue` | `pageCount = max(已加载页数, currentPage + 1)`（`has_more` 为真时），否则分页器（`pages > 1` 才显示）根本不出现 |
+| `frontend/src/components/list/EmailListHeader.vue` | 新增 `hasMore` prop，`Pagination.Root` 的 `count` 在末尾多加一页占位 |
+| 汇总视图（全部收件箱等） | 每个文件夹按当前汇总页去拉对应页，不再永远只看第 1 页、也不会被 `total` 夹住 |
+
+**回归测试**：`services/emailthreadpage_test.go` 覆盖「缓存只有第 1 页也要报 has_more」「第 2 页直接走缓存」「第 3 页能取到最后 5 封并正确结束」。
+
+**排查“仍然只看到某个月的邮件”时的第一步**：看 `cache.db` 的 `cached_folder_meta.total` 与 `cached_emails` 行数。两者相等（如 2026-12-02 实测 Foxmail INBOX `total=25`、缓存 25 行、UID 3812–3836、最早 2026-11-08；SZU INBOX `total=15`、UID 316–330）说明服务端 `SELECT` 只报告这么多消息，**没有可翻的旧邮件前缀**，问题不在分页代码，而在：邮件已被服务端删除/归档、服务商按时间裁剪 IMAP 可见范围，或该文件夹本身就只有这些。只有 `total` 明显大于缓存行数而列表仍翻不动时，才怀疑分页。
+
+**界面当前运行的是 `bin/wvmail` 或 `bin/wvmail.dev.app`**：`wails3 dev` 才热重载；只改源码不重新构建时，看到的仍是旧逻辑。比对二进制 mtime 与 `logs/app.log` 的最后启动时间即可确认。
+
 ### 2.5 已知的获取层缺陷（尚未改）
 
 - **`SearchEmails` 只搜本地缓存**：没有 IMAP `SEARCH` 兜底，未缓存过的邮件搜不到，UI 也没说明这一点。
 - **文件夹列表没有 TTL**：`ListFolders` 在缓存非空时直接返回，不主动刷新。邮件页本身已在打开文件夹时用 `STATUS`/`UIDNEXT` 判断是否需要后台刷新（见 §4 与 `stores/accounts.ts` 的 `revalidateOpenFolder`），但文件夹名称/属性的变化仍要等缓存失效或手动刷新。
 - **`text/*` 命名附件**（有 filename、无 `Content-Disposition: attachment`）仍可能被当正文；本次只修了显式 attachment 的情形。
 - **明文回退**（2.2-1）在账号被配置为不用 TLS 时仍会自动发生，仅记 warn。
+- **会话分组的 ID 会随缓存增量漂移**（重要，未修；2026-12-02 记录，尝试修复后回滚）：`services/emailthread.go` 的 `stableThreadID` 用「组内**最新**那条的 References[0]/In-Reply-To[0]/Message-ID」命名会话，而这个「最新」取决于**当前缓存里**这一组包含哪些邮件。缓存是分页增量填充的，于是同一个长对话在不同时刻可能被命名成 `mid:a` 或 `mid:b`：
+  - `applyEmailThreads` 是把 ID **写回** `EmailSummary.ThreadID` 的，`LoadEmails` 每读一次就按当时的成员重新算一次；
+  - 缓存先有「对话后半段 + 若干独立邮件」时，算出的 ID 与补齐前半段后算出的不同，于是同一对话在页边界被拆成两行、`thread_count` 少算（实测应为 15 却显示 13/14）；
+  - 阅读窗格 `ThreadId` 来自列表行，ID 一旦漂移，点开的长对话可能只列出其中一部分。
+
+  修它需要重做 ID 规则：**从表头推导、不依赖成员集合**（例如沿 References 走到没有缓存成员继续为止的根，或 `References` 最长链链首），并让已有 `ThreadID` 作为并查集输入，使「半个对话」两半在缺父消息时仍合并。实施时要同时考虑：为既有缓存行回填（ID 会变，阅读窗口/星标快照按 ID 关联）、`ListThreadEmails` 按 ID 过滤、以及 `subj:` 哈希对无表头邮件的稳定性。已在 `services/emailthread_test.go` 之外实验过数种方案（组内最小外部根 / 沿 References 走根），都未能同时满足「部分缓存时稳定」与「整组时一致」，故回滚。
 
 ---
 
@@ -361,10 +394,13 @@ Referer/Cookie 剥离。
 | **邮件列表长主题单行省略** | `components/list/EmailListItem.vue` | `.email-subject` 改用 WebKit 单行 clamp 并补齐宽度约束；原先长主题会在列表边缘被硬裁、没有 `…`，还会把右侧日期挤出可视区域 |
 | **详情页删除邮件** | `services/emaildelete.go`、`EmailService.DeleteEmail`、`stores/accounts.ts`、`EmailDetail.vue`、`EmailActionBar.vue` | 普通文件夹使用 IMAP `MOVE` 移到垃圾箱；邮件已在垃圾箱时永久删除。删除前先确认 UID 仍在源文件夹；如果已被网页版/其他客户端移走，则只清理本地陈旧缓存并视为成功。成功后清理摘要/正文缓存、星标快照、聚合/搜索列表和角标，并清空阅读区，不自动打开相邻邮件。前端先弹现有 `ConfirmDialog`，删除期间锁定按钮与对话框。`services/emaildelete_test.go` 用内存 IMAP 服务器覆盖移动到 Trash、Trash 内永久删除，以及陈旧 UID 清理 |
 | **刷新时清理服务器已删除的缓存行** | `services/emailservice.go` `pruneStaleCachedEmails`、`services/databaseemail.go` `PruneEmails`、测试 `emaildelete_test.go` | `SaveEmails` 仍按 UID upsert 以保留翻页缓存，但刷新后会检查已缓存 UID；网页版删除邮件后，下一次刷新会移除本地旧行，不再出现「网页已删除但列表仍在」 |
+| **文件夹分页改由后端 `has_more` 决定**（2026-12） | `services/emailthreadpage.go`、`services/emailservice.go`、`stores/accounts.ts`、`EmailList.vue`、`EmailListHeader.vue`、`types/email.ts` | 前端把「缓存的会话数 / 20」当总页数，翻到第 2 页后被夹回，旧邮件永远请求不到。详见 §2.4d |
 
 ---
 
 ## 5. 建议的后续项（需产品决策，本次未改）
+
+> 目前优先级最高的是 §2.5 里那条「**会话分组的 ID 会随缓存增量漂移**」：它会让长对话在页边界被拆成两行，并在阅读窗格里漏掉部分回复。修法思路见该条，需要重做 `stableThreadID` 并考虑既有缓存回填。
 
 1. **放开 `class` 属性**：现在 `class` 被 schema 剥掉但 `<style>` 里的 `.class` 规则保留 → 邮件版式半失效，且与暗色模式互相放大。允许 `className` 是成本最低的改善。
 2. **搜索兜底**：接 IMAP `SEARCH`，或在搜索框明确提示「仅搜索已缓存邮件」。
