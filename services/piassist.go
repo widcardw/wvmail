@@ -235,16 +235,19 @@ func detectPi(configured string) LocalAgentInfo {
 	return info
 }
 
-func (s *AIAssistService) localAgentCompletion(cfg AppConfig) (aiCompletion, error) {
+func (s *AIAssistService) localAgentCompletion(cfg AppConfig, model string) (aiCompletion, error) {
 	agent := cfg.TranslationConfig.LocalAgent
 	if !agent.Enabled {
-		return nil, errors.New("local agent is not enabled")
+		return nil, errors.New("Pi is not enabled as an AI provider")
 	}
 	path, err := findPiBinary(agent.BinaryPath)
 	if err != nil {
 		return nil, err
 	}
-	return piCompletion{path: path, model: agent.Model, timeout: 60 * time.Second}, nil
+	if strings.TrimSpace(model) == "" {
+		model = agent.Model
+	}
+	return piCompletion{path: path, model: model, timeout: 60 * time.Second}, nil
 }
 
 func findPiBinary(configured string) (string, error) {

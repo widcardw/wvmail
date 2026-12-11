@@ -131,6 +131,39 @@ func TestListPiModelsParsesCatalog(t *testing.T) {
 	}
 }
 
+func TestAIAssistRequestCanChoosePiOverSavedDefault(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bin := writeFakePi(t, "printf 'pi request'\n")
+
+	cfg := &ConfigService{}
+	if err := cfg.SaveConfig(AppConfig{
+		TranslationConfig: TranslationConfig{
+			DefaultTargetLang: "zh-CN",
+			TranslationProvider: AIProviderSelection{
+				Kind: "llm", Name: "main", Model: "model-a",
+			},
+			LocalAgent: LocalAgentConfig{Enabled: true, Kind: "pi", BinaryPath: bin},
+		},
+		LLMConfigs: []LLMConfig{{
+			Name: "main", Provider: "custom", BaseURL: "http://127.0.0.1:1", Model: "model-a",
+		}},
+	}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	got, err := NewAIAssistService(cfg).TranslateText(AIAssistRequest{
+		Text:     "hello",
+		Engine:   "pi",
+		LLMModel: "deepseek/deepseek-flash",
+	})
+	if err != nil {
+		t.Fatalf("TranslateText: %v", err)
+	}
+	if got != "pi request" {
+		t.Errorf("translation = %q, want the requested Pi provider", got)
+	}
+}
+
 func TestAIAssistAllOperationsUseConfiguredPi(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	bin := writeFakePi(t, "printf 'pi answer'\n")

@@ -11,43 +11,41 @@ import { useAutoPersist } from '~/composables/use-autopersist'
 import { useFeedbackStore } from '~/stores/feedback'
 import { usePreferencesStore } from '~/stores/preferences'
 import { AIAssistService, ConfigService } from '#/wvmail/services'
-import type { LLMConfig, LocalAgentInfo } from '#/wvmail/services'
+import type { AIProviderSelection, LLMConfig, LocalAgentInfo } from '#/wvmail/services'
 import { llmModels } from '~/composables/llm-models'
+
 
 const { t } = useI18n()
 const fb = useFeedbackStore()
 const preferences = usePreferencesStore()
+
+const PI_DEFAULT_MODEL = '__pi_default__'
 
 const targetLangOptions = computed(() => [
   { label: t('settings.aiAssistant.language.zh'), value: 'zh-CN' },
   { label: t('settings.aiAssistant.language.en'), value: 'en' },
 ])
 
-const engineOptions = computed(() => [
-  { label: t('settings.aiAssistant.engine.llm'), value: 'llm' },
-  { label: t('settings.aiAssistant.engine.deepl'), value: 'deepl' },
-])
-
 const llmConfigs = ref<LLMConfig[]>([])
-const llmOptions = computed(() => llmConfigs.value.map((c) => ({ label: c.Name, value: c.Name })))
+const piStatus = ref<LocalAgentInfo | null>(null)
+const piModels = ref<string[]>([])
+const piDetecting = ref(false)
+const piTesting = ref(false)
 
 const form = ref({
   DefaultTargetLang: 'zh-CN',
-  DefaultEngine: 'llm',
   DeepLAuthKey: '',
-  LLMConfigName: '',
-  LLMModel: '',
-  PolishLLMConfigName: '',
-  PolishLLMModel: '',
+  TranslationProvider: 'llm',
+  TranslationModel: '',
+  SummaryProvider: 'llm',
+  SummaryModel: '',
+  PolishProvider: 'llm',
+  PolishModel: '',
   LocalAgentEnabled: false,
   LocalAgentPath: '',
   LocalAgentModel: '',
 })
 
-const piStatus = ref<LocalAgentInfo | null>(null)
-const piModels = ref<string[]>([])
-const piDetecting = ref(false)
-const piTesting = ref(false)
 const piStatusText = computed(() => {
   const info = piStatus.value
   if (!info) return ''
@@ -61,53 +59,200 @@ function modelListFor(configName: string): string[] {
   return llmModels(llmConfigs.value.find((c) => c.Name === configName))
 }
 
-const modelOptions = computed(() =>
-  modelListFor(form.value.LLMConfigName).map((model) => ({ label: model, value: model })),
+function isLLMKey(key: string): boolean {
+  return key === 'llm' || key.startsWith('llm:')
+}
+
+function splitProviderKey(key: string): { kind: 'llm' | 'deepl' | 'pi'; name: string } {
+  if (key === 'deepl' || key === 'pi') return { kind: key, name: '' }
+  if (key.startsWith('llm:')) return { kind: 'llm', name: key.slice(4) }
+  return { kind: 'llm', name: '' }
+}
+
+function providerKeyFrom(selection?: AIProviderSelection): string {
+  const kind = (selection?.Kind || 'llm').toLowerCase()
+  if (kind === 'deepl' || kind === 'pi') return kind
+  return selection?.Name ? `llm:${selection.Name}` : 'llm'
+}
+
+const defaultLLMKey = computed(() =>
+  llmConfigs.value[0] ? `llm:${llmConfigs.value[0].Name}` : 'llm',
 )
 
-const polishModelOptions = computed(() =>
-  modelListFor(form.value.PolishLLMConfigName).map((model) => ({ label: model, value: model })),
-)
+function normalizeProviderKey(key: string, allowDeepL: boolean): string {
+  if (key === 'deepl' && !allowDeepL) return defaultLLMKey.value
+  if (key === 'pi' && !form.value.LocalAgentEnabled) return defaultLLMKey.value
+  if (key === 'llm' || key === 'llm:') return defaultLLMKey.value
+  return key
+}
+
+function defaultModelFor(key: string): string {
+  if (key === 'pi') return PI_DEFAULT_MODEL
+  if (!key.startsWith('llm:')) return ''
+  return modelListFor(key.slice(4))[0] ?? ''
+}
+
+function modelForSelection(key: string, selection?: AIProviderSelection): string {
+  if (key === 'pi') return selection?.Model || PI_DEFAULT_MODEL
+  if (!key.startsWith('llm:')) return ''
+  const models = modelListFor(key.slice(4))
+  const saved = selection?.Model ?? ''
+  if (saved) return saved
+  return models[0] ?? ''
+}
+
+function providerOptions(allowDeepL: boolean) {
+  const options = llmConfigs.value.map((cfg) => ({
+    label: cfg.Name,
+    value: `llm:${cfg.Name}`,
+  }))
+  if (form.value.LocalAgentEnabled) {
+    options.push({ label: t('settings.aiAssistant.local_agent_provider'), value: 'pi' })
+  }
+  if (allowDeepL) options.push({ label: 'DeepL', value: 'deepl' })
+  return options
+}
+
+const translationProviderOptions = computed(() => providerOptions(true))
+const otherProviderOptions = computed(() => providerOptions(false))
+
+function modelOptionsFor(key: string) {
+  if (key === 'pi') {
+    return [
+      { label: t('settings.aiAssistant.local_agent_default_model'), value: PI_DEFAULT_MODEL },
+      ...piModels.value.map((model) => ({ label: model, value: model })),
+    ]
+  }
+  if (!key.startsWith('llm:')) return []
+  return modelListFor(key.slice(4)).map((model) => ({ label: model, value: model }))
+}
+
+const translationModelOptions = computed(() => modelOptionsFor(form.value.TranslationProvider))
+const summaryModelOptions = computed(() => modelOptionsFor(form.value.SummaryProvider))
+const polishModelOptions = computed(() => modelOptionsFor(form.value.PolishProvider))
+
+function onTargetLang(value: string) {
+  form.value.DefaultTargetLang = value
+  persistNow()
+}
+
+function onTranslationProvider(value: string) {
+  form.value.TranslationProvider = normalizeProviderKey(value, true)
+  form.value.TranslationModel = defaultModelFor(form.value.TranslationProvider)
+  persistNow()
+}
+
+function onSummaryProvider(value: string) {
+  form.value.SummaryProvider = normalizeProviderKey(value, false)
+  form.value.SummaryModel = defaultModelFor(form.value.SummaryProvider)
+  persistNow()
+}
+
+function onPolishProvider(value: string) {
+  form.value.PolishProvider = normalizeProviderKey(value, false)
+  form.value.PolishModel = defaultModelFor(form.value.PolishProvider)
+  persistNow()
+}
+
+function onTranslationModel(value: string) {
+  form.value.TranslationModel = value
+  persistNow()
+}
+
+function onSummaryModel(value: string) {
+  form.value.SummaryModel = value
+  persistNow()
+}
+
+function onPolishModel(value: string) {
+  form.value.PolishModel = value
+  persistNow()
+}
+
+function ensureLLMSelection(providerField: string, modelField: string) {
+  const fields = form.value as unknown as Record<string, string>
+  const key = fields[providerField]
+  if (!key.startsWith('llm:')) return
+  const name = key.slice(4)
+  const config = llmConfigs.value.find((cfg) => cfg.Name === name)
+  if (!config) {
+    fields[providerField] = defaultLLMKey.value
+    fields[modelField] = defaultModelFor(defaultLLMKey.value)
+    return
+  }
+  const models = modelListFor(name)
+  if (!models.includes(fields[modelField])) {
+    fields[modelField] = models[0] ?? ''
+  }
+}
+
+function onDeepLKey(event: Event) {
+  form.value.DeepLAuthKey = (event.target as HTMLInputElement).value
+  persistNow()
+}
+
+function onSkipConfirmationChange(checked: boolean) {
+  void preferences.setSkipAIAssistConfirmation(checked)
+}
 
 onMounted(async () => {
   try {
     const cfg = await ConfigService.GetConfig()
     if (cfg.TranslationConfig) {
-      const targetLang = cfg.TranslationConfig.DefaultTargetLang
-      form.value.DefaultTargetLang = targetLang === 'en' ? 'en' : 'zh-CN'
-      form.value.DefaultEngine = cfg.TranslationConfig.DefaultEngine || 'llm'
+      form.value.DefaultTargetLang =
+        cfg.TranslationConfig.DefaultTargetLang === 'en' ? 'en' : 'zh-CN'
       form.value.DeepLAuthKey = cfg.TranslationConfig.DeepLAuthKey || ''
       form.value.LocalAgentEnabled = cfg.TranslationConfig.LocalAgent?.Enabled === true
       form.value.LocalAgentPath = cfg.TranslationConfig.LocalAgent?.BinaryPath || ''
       form.value.LocalAgentModel = cfg.TranslationConfig.LocalAgent?.Model || ''
+
+      form.value.TranslationProvider = normalizeProviderKey(
+        providerKeyFrom(cfg.TranslationConfig.TranslationProvider),
+        true,
+      )
+      form.value.TranslationModel = modelForSelection(
+        form.value.TranslationProvider,
+        cfg.TranslationConfig.TranslationProvider,
+      )
+      form.value.SummaryProvider = normalizeProviderKey(
+        providerKeyFrom(cfg.TranslationConfig.SummaryProvider),
+        false,
+      )
+      form.value.SummaryModel = modelForSelection(
+        form.value.SummaryProvider,
+        cfg.TranslationConfig.SummaryProvider,
+      )
+      form.value.PolishProvider = normalizeProviderKey(
+        providerKeyFrom(cfg.TranslationConfig.PolishProvider),
+        false,
+      )
+      form.value.PolishModel = modelForSelection(
+        form.value.PolishProvider,
+        cfg.TranslationConfig.PolishProvider,
+      )
     }
     llmConfigs.value = cfg.LLMConfigs || []
-    const savedName = cfg.TranslationConfig?.LLMConfigName
-    if (savedName && llmConfigs.value.some((c) => c.Name === savedName)) {
-      form.value.LLMConfigName = savedName
-    } else if (llmConfigs.value.length > 0) {
-      form.value.LLMConfigName = llmConfigs.value[0].Name
+    // The first load may have seen an empty llmConfigs array; resolve bare
+    // `llm` selections again now that the names are available.
+    if (form.value.TranslationProvider === 'llm') {
+      form.value.TranslationProvider = defaultLLMKey.value
+      form.value.TranslationModel = defaultModelFor(form.value.TranslationProvider)
     }
-    // A saved model can disappear when its config is edited, so fall back to the
-    // config's own default instead of translating with a stale name.
-    const savedModel = cfg.TranslationConfig?.LLMModel || ''
-    const models = modelListFor(form.value.LLMConfigName)
-    form.value.LLMModel = savedModel && models.includes(savedModel) ? savedModel : (models[0] ?? '')
-
-    const polishName = cfg.TranslationConfig?.PolishLLMConfigName || ''
-    if (polishName && llmConfigs.value.some((c) => c.Name === polishName)) {
-      form.value.PolishLLMConfigName = polishName
-    } else if (llmConfigs.value.length > 0) {
-      form.value.PolishLLMConfigName = llmConfigs.value[0].Name
+    if (form.value.SummaryProvider === 'llm') {
+      form.value.SummaryProvider = defaultLLMKey.value
+      form.value.SummaryModel = defaultModelFor(form.value.SummaryProvider)
     }
-    const polishModel = cfg.TranslationConfig?.PolishLLMModel || ''
-    const polishModels = modelListFor(form.value.PolishLLMConfigName)
-    form.value.PolishLLMModel =
-      polishModel && polishModels.includes(polishModel) ? polishModel : (polishModels[0] ?? '')
+    if (form.value.PolishProvider === 'llm') {
+      form.value.PolishProvider = defaultLLMKey.value
+      form.value.PolishModel = defaultModelFor(form.value.PolishProvider)
+    }
+    ensureLLMSelection('TranslationProvider', 'TranslationModel')
+    ensureLLMSelection('SummaryProvider', 'SummaryModel')
+    ensureLLMSelection('PolishProvider', 'PolishModel')
+    if (form.value.LocalAgentEnabled) void detectPi()
   } catch (e) {
     console.error('Failed to load config', e)
   }
-  if (form.value.LocalAgentEnabled) void detectPi()
 })
 
 const persist = useAutoPersist()
@@ -115,17 +260,37 @@ const persist = useAutoPersist()
 function persistNow() {
   persist.schedule('translation', () => doPersist(), 250)
 }
+
+function selectionFromForm(key: string, model: string): AIProviderSelection {
+  const { kind, name } = splitProviderKey(key)
+  if (kind === 'llm') return { Kind: 'llm', Name: name, Model: model }
+  if (kind === 'pi') {
+    return { Kind: 'pi', Name: '', Model: model === PI_DEFAULT_MODEL ? '' : model }
+  }
+  return { Kind: 'deepl', Name: '', Model: '' }
+}
+
 async function doPersist() {
-  // Debounced auto-save: only failures toast, success is the visible norm.
+  const translation = selectionFromForm(
+    form.value.TranslationProvider,
+    form.value.TranslationModel,
+  )
+  const summary = selectionFromForm(form.value.SummaryProvider, form.value.SummaryModel)
+  const polish = selectionFromForm(form.value.PolishProvider, form.value.PolishModel)
+  // Keep the legacy fields coherent with the new selectors so an older build
+  // (or a config read by another tool) still sees a sensible provider.
   try {
     await ConfigService.SaveTranslationConfig({
       DefaultTargetLang: form.value.DefaultTargetLang,
-      DefaultEngine: form.value.DefaultEngine,
-      LLMConfigName: form.value.LLMConfigName,
-      LLMModel: form.value.LLMModel,
-      PolishLLMConfigName: form.value.PolishLLMConfigName,
-      PolishLLMModel: form.value.PolishLLMModel,
+      DefaultEngine: translation.Kind === 'deepl' ? 'deepl' : 'llm',
+      LLMConfigName: translation.Kind === 'llm' ? (translation.Name ?? '') : '',
+      LLMModel: translation.Kind === 'llm' ? (translation.Model ?? '') : '',
+      PolishLLMConfigName: polish.Kind === 'llm' ? (polish.Name ?? '') : '',
+      PolishLLMModel: polish.Kind === 'llm' ? (polish.Model ?? '') : '',
       DeepLAuthKey: form.value.DeepLAuthKey,
+      TranslationProvider: translation,
+      SummaryProvider: summary,
+      PolishProvider: polish,
       LocalAgent: {
         Enabled: form.value.LocalAgentEnabled,
         Kind: 'pi',
@@ -138,30 +303,14 @@ async function doPersist() {
   }
 }
 
-function onSelect(key: string, v: string) {
-  form.value[key as keyof typeof form.value] = v as never
-  persistNow()
-}
-
-/** Switching config invalidates the chosen model, which belonged to the old one. */
-function onSelectConfig(name: string) {
-  form.value.LLMConfigName = name
-  form.value.LLMModel = modelListFor(name)[0] ?? ''
-  persistNow()
-}
-
-function onSelectPolishConfig(name: string) {
-  form.value.PolishLLMConfigName = name
-  form.value.PolishLLMModel = modelListFor(name)[0] ?? ''
-  persistNow()
-}
-
-function onSkipConfirmationChange(checked: boolean) {
-  void preferences.setSkipAIAssistConfirmation(checked)
-}
-
 function onLocalAgentToggle(checked: boolean) {
   form.value.LocalAgentEnabled = checked
+  if (!checked) {
+    // A Pi selection must not survive the provider being disabled.
+    if (form.value.TranslationProvider === 'pi') onTranslationProvider(defaultLLMKey.value)
+    if (form.value.SummaryProvider === 'pi') onSummaryProvider(defaultLLMKey.value)
+    if (form.value.PolishProvider === 'pi') onPolishProvider(defaultLLMKey.value)
+  }
   persistNow()
   if (checked && !form.value.LocalAgentPath.trim()) void detectPi()
 }
@@ -229,67 +378,134 @@ async function loadPiModels() {
 
       <p class="hint">{{ t('settings.aiAssistant.ai_hint') }}</p>
 
+      <UiFieldRow :label="t('settings.aiAssistant.target_lang')">
+        <UiSelect
+          :options="targetLangOptions"
+          :model-value="form.DefaultTargetLang"
+          width="300px"
+          @update:model-value="onTargetLang"
+        />
+      </UiFieldRow>
+
       <UiAlert
-        v-if="llmConfigs.length === 0 && form.DefaultEngine === 'llm' && !form.LocalAgentEnabled"
+        v-if="isLLMKey(form.TranslationProvider) && llmConfigs.length === 0"
         class="translation-warning"
         tone="warning"
       >
         {{ t('settings.aiAssistant.no_llm') }}
       </UiAlert>
 
-      <UiFieldRow :label="t('settings.aiAssistant.target_lang')">
+      <UiFieldRow :label="t('settings.aiAssistant.provider')">
         <UiSelect
-          :options="targetLangOptions"
-          :model-value="form.DefaultTargetLang"
+          :options="translationProviderOptions"
+          :model-value="form.TranslationProvider"
+          :disabled="translationProviderOptions.length === 0"
           width="300px"
-          @update:model-value="(v) => onSelect('DefaultTargetLang', v)"
+          @update:model-value="onTranslationProvider"
         />
       </UiFieldRow>
 
-      <UiFieldRow :label="t('settings.aiAssistant.engine.label')">
+      <UiFieldRow
+        v-if="form.TranslationProvider !== 'deepl'"
+        :label="t('settings.aiAssistant.model')"
+      >
         <UiSelect
-          :options="engineOptions"
-          :model-value="form.DefaultEngine"
-          :disabled="form.LocalAgentEnabled"
+          :options="translationModelOptions"
+          :model-value="form.TranslationModel"
+          :disabled="translationModelOptions.length === 0"
           width="300px"
-          @update:model-value="(v) => onSelect('DefaultEngine', v)"
+          @update:model-value="onTranslationModel"
         />
       </UiFieldRow>
 
-      <template v-if="form.DefaultEngine === 'llm'">
-        <UiFieldRow :label="t('settings.aiAssistant.llm_config')">
-          <UiSelect
-            :options="llmOptions"
-            :model-value="form.LLMConfigName"
-            :disabled="llmConfigs.length === 0 || form.LocalAgentEnabled"
-            width="300px"
-            @update:model-value="onSelectConfig"
-          />
-        </UiFieldRow>
+      <UiFieldRow v-if="form.TranslationProvider === 'deepl'" :label="t('settings.aiAssistant.deepl_key')">
+        <UiPasswordInput
+          width="300px"
+          :value="form.DeepLAuthKey"
+          placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+          @input="onDeepLKey"
+        />
+      </UiFieldRow>
 
-        <UiFieldRow v-if="modelOptions.length > 0" :label="t('settings.aiAssistant.llm_model')">
-          <UiSelect
-            :options="modelOptions"
-            :model-value="form.LLMModel"
-            :disabled="form.LocalAgentEnabled"
-            width="300px"
-            @update:model-value="(v) => onSelect('LLMModel', v)"
-          />
-        </UiFieldRow>
-      </template>
+      <UiAlert
+        v-if="form.TranslationProvider === 'deepl' && !form.DeepLAuthKey"
+        class="translation-warning"
+        tone="warning"
+      >
+        {{ t('settings.aiAssistant.deepl_no_key') }}
+      </UiAlert>
+    </section>
 
-      <template v-else-if="form.DefaultEngine === 'deepl'">
-        <UiFieldRow :label="t('settings.aiAssistant.deepl_key')">
-          <UiPasswordInput
-            width="300px"
-            :value="form.DeepLAuthKey"
-            placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-            @input="
-              (event: Event) => (form.DeepLAuthKey = (event.target as HTMLInputElement).value)
-            "
-          />
-        </UiFieldRow>
-      </template>
+    <section class="surface surface--spaced">
+      <header class="surface__head">
+        <h2>{{ t('settings.aiAssistant.summary_title') }}</h2>
+      </header>
+
+      <p class="hint">{{ t('settings.aiAssistant.summary_hint') }}</p>
+
+      <UiAlert
+        v-if="isLLMKey(form.SummaryProvider) && llmConfigs.length === 0"
+        class="translation-warning"
+        tone="warning"
+      >
+        {{ t('settings.aiAssistant.no_llm') }}
+      </UiAlert>
+
+      <UiFieldRow :label="t('settings.aiAssistant.provider')">
+        <UiSelect
+          :options="otherProviderOptions"
+          :model-value="form.SummaryProvider"
+          :disabled="otherProviderOptions.length === 0"
+          width="300px"
+          @update:model-value="onSummaryProvider"
+        />
+      </UiFieldRow>
+
+      <UiFieldRow :label="t('settings.aiAssistant.model')">
+        <UiSelect
+          :options="summaryModelOptions"
+          :model-value="form.SummaryModel"
+          :disabled="summaryModelOptions.length === 0"
+          width="300px"
+          @update:model-value="onSummaryModel"
+        />
+      </UiFieldRow>
+    </section>
+
+    <section class="surface surface--spaced">
+      <header class="surface__head">
+        <h2>{{ t('settings.aiAssistant.polish_title') }}</h2>
+      </header>
+
+      <p class="hint">{{ t('settings.aiAssistant.polish_hint') }}</p>
+
+      <UiAlert
+        v-if="isLLMKey(form.PolishProvider) && llmConfigs.length === 0"
+        class="translation-warning"
+        tone="warning"
+      >
+        {{ t('settings.aiAssistant.no_llm') }}
+      </UiAlert>
+
+      <UiFieldRow :label="t('settings.aiAssistant.provider')">
+        <UiSelect
+          :options="otherProviderOptions"
+          :model-value="form.PolishProvider"
+          :disabled="otherProviderOptions.length === 0"
+          width="300px"
+          @update:model-value="onPolishProvider"
+        />
+      </UiFieldRow>
+
+      <UiFieldRow :label="t('settings.aiAssistant.model')">
+        <UiSelect
+          :options="polishModelOptions"
+          :model-value="form.PolishModel"
+          :disabled="polishModelOptions.length === 0"
+          width="300px"
+          @update:model-value="onPolishModel"
+        />
+      </UiFieldRow>
     </section>
 
     <section class="surface surface--spaced">
@@ -363,42 +579,6 @@ async function loadPiModels() {
           {{ piStatusText }}
         </UiAlert>
       </template>
-    </section>
-
-    <section class="surface surface--spaced">
-      <header class="surface__head">
-        <h2>{{ t('settings.aiAssistant.polish_title') }}</h2>
-      </header>
-
-      <p class="hint">{{ t('settings.aiAssistant.polish_hint') }}</p>
-
-      <UiAlert
-        v-if="llmConfigs.length === 0 && !form.LocalAgentEnabled"
-        class="translation-warning"
-        tone="warning"
-      >
-        {{ t('settings.aiAssistant.no_llm') }}
-      </UiAlert>
-
-      <UiFieldRow :label="t('settings.aiAssistant.llm_config')">
-        <UiSelect
-          :options="llmOptions"
-          :model-value="form.PolishLLMConfigName"
-          :disabled="llmConfigs.length === 0 || form.LocalAgentEnabled"
-          width="300px"
-          @update:model-value="onSelectPolishConfig"
-        />
-      </UiFieldRow>
-
-      <UiFieldRow v-if="polishModelOptions.length > 0" :label="t('settings.aiAssistant.llm_model')">
-        <UiSelect
-          :options="polishModelOptions"
-          :model-value="form.PolishLLMModel"
-          :disabled="form.LocalAgentEnabled"
-          width="300px"
-          @update:model-value="(v) => onSelect('PolishLLMModel', v)"
-        />
-      </UiFieldRow>
     </section>
 
     <section class="surface surface--spaced">

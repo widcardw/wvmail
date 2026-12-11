@@ -261,6 +261,7 @@ func readConfig() (AppConfig, error) {
 	if cfg.TranslationConfig.LocalAgent.Kind == "" {
 		cfg.TranslationConfig.LocalAgent.Kind = "pi"
 	}
+	normalizeAIProviderSelections(&cfg.TranslationConfig)
 	if cfg.LLMConfigs == nil {
 		cfg.LLMConfigs = []LLMConfig{}
 	}
@@ -547,4 +548,34 @@ func validateImageProxyURL(raw string) error {
 		return fmt.Errorf("image proxy URL must not contain a fragment")
 	}
 	return nil
+}
+
+// normalizeAIProviderSelections fills the per-operation provider selectors from
+// the legacy fields. It only runs when a selector is absent, so an explicit new
+// config always wins and repeated reads are stable.
+func normalizeAIProviderSelections(cfg *TranslationConfig) {
+	if cfg.TranslationProvider.Kind == "" {
+		cfg.TranslationProvider = legacyAIProvider(cfg, cfg.DefaultEngine, cfg.LLMConfigName, cfg.LLMModel)
+	}
+	if cfg.SummaryProvider.Kind == "" {
+		cfg.SummaryProvider = legacyAIProvider(cfg, "llm", cfg.LLMConfigName, cfg.LLMModel)
+	}
+	if cfg.PolishProvider.Kind == "" {
+		cfg.PolishProvider = legacyAIProvider(
+			cfg,
+			"llm",
+			firstNonEmpty(cfg.PolishLLMConfigName, cfg.LLMConfigName),
+			firstNonEmpty(cfg.PolishLLMModel, cfg.LLMModel),
+		)
+	}
+}
+
+func legacyAIProvider(cfg *TranslationConfig, engine, name, model string) AIProviderSelection {
+	if cfg.LocalAgent.Enabled {
+		return AIProviderSelection{Kind: "pi", Model: cfg.LocalAgent.Model}
+	}
+	if strings.EqualFold(strings.TrimSpace(engine), "deepl") {
+		return AIProviderSelection{Kind: "deepl"}
+	}
+	return AIProviderSelection{Kind: "llm", Name: name, Model: model}
 }

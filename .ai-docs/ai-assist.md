@@ -10,28 +10,29 @@ The reading-pane toolbar has two AI actions:
 
 - **Translate** (`ri:translate-2`) keeps the existing HTML-layout translation
   path and can use an LLM or DeepL.
-- **Summarize** (`ri:sparkling-line`) sends the message text to an LLM and
-  renders a Markdown summary (overview, key points, decisions, action items and
-  deadlines). Summaries never use DeepL.
+- **Summarize** (`ri:sparkling-line`) sends the message text to an LLM or Pi
+  and renders a Markdown summary (overview, key points, decisions, action items
+  and deadlines). Summaries never use DeepL.
 - **Polish** in the compose window rewrites selected draft text; it shares the
   same completion seam but is not cached.
 
-All three can be routed through the experimental local agent (Pi) instead of a
-cloud provider; see “Experimental local agent” below.
+Each action chooses its own provider and model. Providers are the configured
+LLM entries, DeepL (translation only), and the experimental local agent Pi; see
+“Experimental local agent” below.
 
 ## Privacy confirmation
 
-Before either action sends mail content off-device, `AIAssistConfirmDialog.vue`
+Before any AI action sends mail content off-device, `AIAssistConfirmDialog.vue`
 shows:
 
 - which provider will receive the message;
-- the model when the provider is an LLM;
+- the model when the provider is an LLM or Pi;
 - a warning that the message may contain personal or confidential information;
 - a **Don’t ask again** checkbox.
 
-The dialog defaults to the provider/model saved in Settings → AI Assistance. If
-DeepL is the configured translation engine and a key is present, DeepL is the
-default translation choice; otherwise the configured LLM is selected.
+The dialog defaults to the provider/model saved for the action in Settings → AI
+Assistance (translation or summary), and lets the user switch provider/model for
+that one action.
 
 When the user confirms with **Don’t ask again**, the preference is persisted as
 the top-level config field `skip_ai_assist_confirmation`. The same field is
@@ -47,12 +48,33 @@ an `AIAssistRequest`:
 Text, TargetLang, Engine, LLMConfigName, LLMModel, Instruction
 ```
 
-Empty fields mean “use Settings → AI Assistance”. The Go service loads the
-config, resolves the provider and key, and calls the shared completion seam
-(`services/aiassistprovider.go`): `llmCompletion` wraps `requestLLMChat`, while
-`piCompletion` runs the experimental local agent. This removes provider/key
-handling from the Vue layer and keeps the dialog, direct execution and settings
-page on one source of truth.
+Empty fields mean “use the provider saved for this action”. The Go service
+loads the config, resolves the provider and key through
+`services/aiassistprovider.go`, and calls one `aiCompletion` implementation:
+`llmCompletion` wraps `requestLLMChat`; `piCompletion` runs Pi. This removes
+provider/key handling from the Vue layer and keeps the dialog, direct execution
+and settings page on one source of truth.
+
+The per-operation defaults live in `translation_config` as
+`translation_provider`, `summary_provider` and `polish_provider`, each
+`{ kind, name, model }`:
+
+- `kind: llm` → `name` is an `LLMConfig` name, `model` one of its models;
+- `kind: deepl` → translation only;
+- `kind: pi` → `model` is a `provider/model` selector (empty means the
+  `local_agent.model` fallback, then Pi's own default).
+
+```yaml
+translation_config:
+  translation_provider: { kind: llm, name: Work, model: gpt-5 }
+  summary_provider:     { kind: pi, model: deepseek/deepseek-flash }
+  polish_provider:      { kind: llm, name: Work, model: gpt-5-mini }
+```
+
+The old `default_engine`, `llm_config_name`/`llm_model` and
+`polish_llm_config_name`/`polish_llm_model` fields are still read when the new
+selectors are absent, so existing configs keep their selection. The settings
+page writes both views so an older build still sees a sensible provider.
 
 Translation and summary results are cached for one hour. The cache key includes
 the operation, text, target language, engine, and provider identity (provider +
@@ -83,10 +105,10 @@ translation_config:
 settings card offers `pi --list-models` selectors as datalist suggestions but
 still accepts a hand-typed `provider/model` string.
 
-When `enabled` is true it takes precedence over the LLM/DeepL selection for
-translation, summary and compose polish; turning it off restores the previous
-cloud configuration untouched. `binary_path` is stored because a GUI launch
-inherits a much shorter PATH than a terminal.
+`enabled` only controls whether Pi is offered as a provider. It no longer
+overrides the other providers: each operation's `*_provider` selection decides
+what runs. `binary_path` is stored because a GUI launch inherits a much shorter
+PATH than a terminal.
 
 `services/piassist.go` owns detection and execution:
 
@@ -107,16 +129,19 @@ inherits a much shorter PATH than a terminal.
   project instructions, extensions, MCP and session logs out of the answer.
 
 The settings card lives in **Settings → AI Assistance** and is intentionally
-not a top-level page. The confirmation dialog shows “Pi (local agent)” instead
-of the LLM list when the switch is on; the compose polish dialog hides its
-provider/model row and states that Pi will be used. Pi's own credentials and
-model choice are never read by wvmail; only the local binary is invoked.
+not a top-level page. The page has three provider/model rows (translation,
+summary, polish) and the Pi card only controls Pi availability, path and the
+fallback model. The confirmation and compose-polish dialogs share the same
+provider/model list; selecting Pi there exposes the `pi --list-models`
+selectors (with a default entry). Pi's own credentials and model choice are
+never read by wvmail; only the local binary is invoked.
 
 ## Verification
 
 `services/aiassistservice_test.go` covers summary model selection, successful
 response caching, per-model cache separation, and the confirmation preference
-round-trip. `services/piassist_test.go` covers the one-shot argument list
+round-trip. `services/configstore_provider_test.go` covers the legacy-field
+migration and the new per-operation provider round-trip. `services/piassist_test.go` covers the one-shot argument list
 (including every no-tools/no-session flag), stdin prompt delivery, timeout,
 empty output, version probing, model-catalog parsing, `TestPi`, and a
 configured Pi producing answers for translation, summary and polish. Frontend checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`.

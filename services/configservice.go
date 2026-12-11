@@ -91,6 +91,15 @@ type LogConfig struct {
 	MaxSizeMB int `yaml:"max_size_mb"`
 }
 
+// AIProviderSelection names one provider and the model to use for an AI assist
+// operation. Kind is "llm", "deepl" or "pi"; Name identifies an LLMConfig and
+// Model is the provider/model selector (for Pi it is provider/model).
+type AIProviderSelection struct {
+	Kind  string `yaml:"kind,omitempty"`
+	Name  string `yaml:"name,omitempty"`
+	Model string `yaml:"model,omitempty"`
+}
+
 // LocalAgentConfig selects an installed coding agent as the AI assist engine.
 // It is deliberately narrow: only Pi is supported, and the path is stored so a
 // GUI launch does not depend on the shorter PATH it inherits.
@@ -120,9 +129,15 @@ type TranslationConfig struct {
 	PolishLLMConfigName string `yaml:"polish_llm_config_name,omitempty"`
 	PolishLLMModel      string `yaml:"polish_llm_model,omitempty"`
 	DeepLAuthKey        string `yaml:"deepl_auth_key"` // AES-256-GCM encrypted
-	// LocalAgent, when enabled, takes over translation, summarisation and
-	// polish. The cloud LLM/DeepL selection stays in the file so turning it off
-	// restores the previous setup untouched.
+	// TranslationProvider / SummaryProvider / PolishProvider are the current
+	// source of truth for each operation. The legacy DefaultEngine,
+	// LLMConfigName/LLMModel and Polish* fields stay in the file so older
+	// configs migrate without losing their selection.
+	TranslationProvider AIProviderSelection `yaml:"translation_provider,omitempty"`
+	SummaryProvider     AIProviderSelection `yaml:"summary_provider,omitempty"`
+	PolishProvider      AIProviderSelection `yaml:"polish_provider,omitempty"`
+	// LocalAgent enables Pi as a provider. It no longer takes over every
+	// operation; the per-operation selections above decide which one runs.
 	LocalAgent LocalAgentConfig `yaml:"local_agent,omitempty"`
 }
 

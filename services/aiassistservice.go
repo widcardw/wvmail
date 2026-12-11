@@ -44,9 +44,9 @@ func NewAIAssistService(cfg *ConfigService) *AIAssistService {
 	return &AIAssistService{cfg: cfg}
 }
 
-// TranslateText translates text using the configured LLM, DeepL account or the
-// experimental local agent. The local agent, when enabled, takes precedence so
-// one switch covers translation, summary and polish.
+// TranslateText translates text using the provider selected for this action or
+// the configured translation default. DeepL and Pi are only reachable through
+// this same selection, so no operation depends on a global local-agent switch.
 func (s *AIAssistService) TranslateText(request AIAssistRequest) (string, error) {
 	if strings.TrimSpace(request.Text) == "" {
 		return "", fmt.Errorf("no email content to translate")
@@ -61,44 +61,13 @@ func (s *AIAssistService) TranslateText(request AIAssistRequest) (string, error)
 		cfg.TranslationConfig.DefaultTargetLang,
 		"zh-CN",
 	)
-	engine := strings.ToLower(firstNonEmpty(
-		request.Engine,
-		cfg.TranslationConfig.DefaultEngine,
-		"llm",
-	))
-
-	var llmCfg *LLMConfig
-	var completion aiCompletion
-	provider := engine
-	if cfg.TranslationConfig.LocalAgent.Enabled {
-		completion, err = s.localAgentCompletion(cfg)
-		if err != nil {
-			return "", err
-		}
-		provider = "pi"
-		engine = "pi"
-	} else {
-		switch engine {
-		case "llm":
-			resolved, err := resolveAIAssistLLM(
-				cfg,
-				request.LLMConfigName,
-				request.LLMModel,
-			)
-			if err != nil {
-				return "", err
-			}
-			llmCfg = &resolved
-			completion = llmCompletion{cfg: resolved}
-			provider = resolved.Provider
-		case "deepl":
-			// DeepL has no model selection.
-		default:
-			return "", fmt.Errorf("unsupported translation engine: %q", engine)
-		}
+	selection := requestProviderSelection(request, cfg.TranslationConfig.TranslationProvider)
+	completion, llmCfg, engine, err := s.completionForSelection(cfg, selection, true)
+	if err != nil {
+		return "", err
 	}
 
-	key := s.cacheKey("translate", request.Text, targetLang, engine, completionIdentity(completion, provider))
+	key := s.cacheKey("translate", request.Text, targetLang, engine, completionIdentity(completion, engine))
 	if cached, ok := s.getFromCache(key); ok {
 		return cached, nil
 	}
@@ -117,7 +86,7 @@ func (s *AIAssistService) TranslateText(request AIAssistRequest) (string, error)
 }
 
 // SummarizeText turns the message into a concise overview, key points and
-// action items. It uses the local agent when enabled, otherwise an LLM.
+// action items, using the summary provider selection (never DeepL).
 func (s *AIAssistService) SummarizeText(request AIAssistRequest) (string, error) {
 	if strings.TrimSpace(request.Text) == "" {
 		return "", fmt.Errorf("no email content to summarize")
@@ -132,26 +101,13 @@ func (s *AIAssistService) SummarizeText(request AIAssistRequest) (string, error)
 		"zh-CN",
 	)
 
-	var llmCfg *LLMConfig
-	var completion aiCompletion
-	provider := "llm"
-	if cfg.TranslationConfig.LocalAgent.Enabled {
-		completion, err = s.localAgentCompletion(cfg)
-		if err != nil {
-			return "", err
-		}
-		provider = "pi"
-	} else {
-		resolved, err := resolveAIAssistLLM(cfg, request.LLMConfigName, request.LLMModel)
-		if err != nil {
-			return "", err
-		}
-		llmCfg = &resolved
-		completion = llmCompletion{cfg: resolved}
-		provider = resolved.Provider
+	selection := requestProviderSelection(request, cfg.TranslationConfig.SummaryProvider)
+	completion, llmCfg, engine, err := s.completionForSelection(cfg, selection, false)
+	if err != nil {
+		return "", err
 	}
 
-	key := s.cacheKey("summary", request.Text, targetLang, provider, completionIdentity(completion, provider))
+	key := s.cacheKey("summary", request.Text, targetLang, engine, completionIdentity(completion, engine))
 	if cached, ok := s.getFromCache(key); ok {
 		return cached, nil
 	}
@@ -163,10 +119,11 @@ func (s *AIAssistService) SummarizeText(request AIAssistRequest) (string, error)
 	return result, nil
 }
 
-// PolishText rewrites selected compose text. It returns only the polished plain
-// text (no explanation) so the frontend can replace the selection verbatim.
-// Results are not cached: "regenerate" should be able to produce a different
-// answer, and the user can edit the source/instruction between calls.
+// PolishText rewrites selected compose text with the polish provider selection.
+// It returns only the polished plain text (no explanation) so the frontend can
+// replace the selection verbatim. Results are not cached: "regenerate" should
+// be able to produce a different answer, and the user can edit the source or
+// instruction between calls.
 func (s *AIAssistService) PolishText(request AIAssistRequest) (string, error) {
 	if strings.TrimSpace(request.Text) == "" {
 		return "", fmt.Errorf("no text selected to polish")
@@ -175,23 +132,11 @@ func (s *AIAssistService) PolishText(request AIAssistRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-
-	var llmCfg *LLMConfig
-	var completion aiCompletion
-	if cfg.TranslationConfig.LocalAgent.Enabled {
-		completion, err = s.localAgentCompletion(cfg)
-		if err != nil {
-			return "", err
-		}
-	} else {
-		resolved, err := resolvePolishLLM(cfg, request.LLMConfigName, request.LLMModel)
-		if err != nil {
-			return "", err
-		}
-		llmCfg = &resolved
-		completion = llmCompletion{cfg: resolved}
+	selection := requestProviderSelection(request, cfg.TranslationConfig.PolishProvider)
+	completion, llmCfg, _, err := s.completionForSelection(cfg, selection, false)
+	if err != nil {
+		return "", err
 	}
-
 	result, err := completion.Complete(polishPrompt(request.Text, request.Instruction), maxOutputFor(llmCfg))
 	if err != nil {
 		return "", err

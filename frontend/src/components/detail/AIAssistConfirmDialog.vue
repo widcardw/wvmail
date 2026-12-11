@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { Dialog } from '@ark-ui/vue/dialog'
-import { ConfigService } from '#/wvmail/services'
+import { AIAssistService, ConfigService } from '#/wvmail/services'
 import { useI18n } from '~/i18n'
 import { llmModels } from '~/composables/llm-models'
 import type { AppConfig, LLMConfig } from '~/types/config'
@@ -11,6 +11,8 @@ import UiCheckbox from '~/components/ui/UiCheckbox.vue'
 import UiDialog from '~/components/ui/UiDialog.vue'
 import UiDialogHeader from '~/components/ui/UiDialogHeader.vue'
 import UiSelect from '~/components/ui/UiSelect.vue'
+
+const PI_DEFAULT_MODEL = '__pi_default__'
 
 const props = defineProps<{
   open: boolean
@@ -28,11 +30,10 @@ const loading = ref(false)
 const error = ref('')
 const config = ref<AppConfig | null>(null)
 const llmConfigs = ref<LLMConfig[]>([])
+const piModels = ref<string[]>([])
 const selectedProvider = ref('')
 const selectedModel = ref('')
 const dontAsk = ref(false)
-const defaultConfigName = ref('')
-const defaultModel = ref('')
 
 const isTranslation = computed(() => props.mode === 'translate')
 const title = computed(
@@ -48,18 +49,16 @@ const confirmLabel = computed(
     t(isTranslation.value ? 'mail.aiConfirm.confirm.translate' : 'mail.aiConfirm.confirm.summarize'),
 )
 
-const localAgentEnabled = computed(
-  () => config.value?.TranslationConfig?.LocalAgent?.Enabled === true,
-)
+const piEnabled = computed(() => config.value?.TranslationConfig?.LocalAgent?.Enabled === true)
 
 const providerOptions = computed(() => {
-  if (localAgentEnabled.value) {
-    return [{ label: t('mail.aiConfirm.pi_label'), value: 'pi' }]
-  }
   const options = llmConfigs.value.map((cfg) => ({
     label: cfg.Name,
     value: `llm:${cfg.Name}`,
   }))
+  if (piEnabled.value) {
+    options.push({ label: t('mail.aiConfirm.pi_label'), value: 'pi' })
+  }
   if (isTranslation.value && config.value?.TranslationConfig?.DeepLAuthKey) {
     options.push({ label: 'DeepL', value: 'deepl' })
   }
@@ -72,28 +71,26 @@ const selectedConfig = computed(() => {
   return llmConfigs.value.find((cfg) => cfg.Name === name) ?? null
 })
 
-const modelOptions = computed(() =>
-  llmModels(selectedConfig.value ?? undefined).map((model) => ({
+const modelOptions = computed(() => {
+  if (selectedProvider.value === 'pi') {
+    return [
+      { label: t('mail.aiConfirm.pi_default'), value: PI_DEFAULT_MODEL },
+      ...piModels.value.map((model) => ({ label: model, value: model })),
+    ]
+  }
+  return llmModels(selectedConfig.value ?? undefined).map((model) => ({
     label: model,
     value: model,
-  })),
-)
+  }))
+})
 
 const canConfirm = computed(() => {
   if (loading.value || !selectedProvider.value) return false
-  if (selectedProvider.value === 'deepl') return true
-  if (selectedProvider.value === 'pi') return true
+  if (selectedProvider.value === 'deepl' || selectedProvider.value === 'pi') return true
   return Boolean(selectedConfig.value && selectedModel.value)
 })
 
 const warning = computed(() => {
-  if (
-    isTranslation.value &&
-    config.value?.TranslationConfig?.DefaultEngine === 'deepl' &&
-    !config.value?.TranslationConfig?.DeepLAuthKey
-  ) {
-    return t('mail.aiConfirm.deepl_no_key')
-  }
   if (
     isTranslation.value &&
     selectedProvider.value === 'deepl' &&
@@ -105,23 +102,36 @@ const warning = computed(() => {
     return t('mail.aiConfirm.no_model')
   }
   if (
-    !localAgentEnabled.value &&
     llmConfigs.value.length === 0 &&
-    (!isTranslation.value || !config.value?.TranslationConfig?.DeepLAuthKey)
+    !piEnabled.value &&
+    !(isTranslation.value && config.value?.TranslationConfig?.DeepLAuthKey)
   ) {
     return t('mail.aiConfirm.no_llm')
   }
   return ''
 })
 
-function preferredConfigName(cfg: AppConfig): string {
-  const saved = cfg.TranslationConfig?.LLMConfigName ?? ''
-  if (saved && llmConfigs.value.some((item) => item.Name === saved)) return saved
-  return llmConfigs.value[0]?.Name ?? ''
-}
-
 function modelsFor(name: string): string[] {
   return llmModels(llmConfigs.value.find((item) => item.Name === name))
+}
+
+function providerKeyFor(selection: AppConfig['TranslationConfig']['TranslationProvider']): string {
+  const kind = (selection?.Kind || 'llm').toLowerCase()
+  if (kind === 'pi' && piEnabled.value) return 'pi'
+  if (kind === 'deepl' && isTranslation.value) return 'deepl'
+  const name = selection?.Name || ''
+  if (name && llmConfigs.value.some((cfg) => cfg.Name === name)) {
+    return `llm:${name}`
+  }
+  return llmConfigs.value[0] ? `llm:${llmConfigs.value[0].Name}` : ''
+}
+
+function modelFor(selection: AppConfig['TranslationConfig']['TranslationProvider']): string {
+  if (selectedProvider.value === 'pi') return selection?.Model || PI_DEFAULT_MODEL
+  if (!selectedProvider.value.startsWith('llm:')) return ''
+  const models = modelsFor(selectedProvider.value.slice(4))
+  const saved = selection?.Model ?? ''
+  return saved && models.includes(saved) ? saved : (models[0] ?? '')
 }
 
 function reset() {
@@ -130,8 +140,19 @@ function reset() {
   dontAsk.value = false
   selectedProvider.value = ''
   selectedModel.value = ''
+  piModels.value = []
   llmConfigs.value = []
   config.value = null
+}
+
+async function loadPiModels() {
+  try {
+    piModels.value = await AIAssistService.ListPiModels(
+      config.value?.TranslationConfig?.LocalAgent?.BinaryPath ?? '',
+    )
+  } catch {
+    piModels.value = []
+  }
 }
 
 async function load() {
@@ -140,26 +161,12 @@ async function load() {
     const cfg = await ConfigService.GetConfig()
     config.value = cfg
     llmConfigs.value = (cfg.LLMConfigs ?? []) as LLMConfig[]
-    defaultConfigName.value = preferredConfigName(cfg)
-    const models = modelsFor(defaultConfigName.value)
-    const savedModel = cfg.TranslationConfig?.LLMModel ?? ''
-    defaultModel.value = models.includes(savedModel) ? savedModel : (models[0] ?? '')
-
-    if (cfg.TranslationConfig?.LocalAgent?.Enabled) {
-      selectedProvider.value = 'pi'
-      selectedModel.value = ''
-    } else {
-      const useDeepL =
-        isTranslation.value &&
-        Boolean(cfg.TranslationConfig?.DeepLAuthKey) &&
-        (cfg.TranslationConfig?.DefaultEngine === 'deepl' || !defaultConfigName.value)
-      selectedProvider.value = useDeepL
-        ? 'deepl'
-        : defaultConfigName.value
-          ? `llm:${defaultConfigName.value}`
-          : ''
-      selectedModel.value = defaultModel.value
-    }
+    const selection = isTranslation.value
+      ? cfg.TranslationConfig?.TranslationProvider
+      : cfg.TranslationConfig?.SummaryProvider
+    selectedProvider.value = providerKeyFor(selection)
+    selectedModel.value = modelFor(selection)
+    if (selectedProvider.value === 'pi') void loadPiModels()
   } catch (loadError) {
     error.value = String(loadError)
   } finally {
@@ -176,16 +183,16 @@ watch(
 
 function onProviderChange(value: string) {
   selectedProvider.value = value
+  if (value === 'pi') {
+    selectedModel.value = PI_DEFAULT_MODEL
+    void loadPiModels()
+    return
+  }
   if (!value.startsWith('llm:')) {
     selectedModel.value = ''
     return
   }
-  const name = value.slice(4)
-  const models = modelsFor(name)
-  selectedModel.value =
-    name === defaultConfigName.value && models.includes(defaultModel.value)
-      ? defaultModel.value
-      : (models[0] ?? '')
+  selectedModel.value = modelsFor(value.slice(4))[0] ?? ''
 }
 
 function confirm() {
@@ -194,7 +201,10 @@ function confirm() {
     selectedProvider.value === 'deepl'
       ? { engine: 'deepl' }
       : selectedProvider.value === 'pi'
-        ? { engine: 'pi' }
+        ? {
+            engine: 'pi',
+            llmModel: selectedModel.value === PI_DEFAULT_MODEL ? '' : selectedModel.value,
+          }
         : {
             engine: 'llm',
             llmConfigName: selectedConfig.value?.Name ?? '',
@@ -232,7 +242,7 @@ function confirm() {
           />
         </label>
 
-        <label v-if="selectedProvider.startsWith('llm:')" class="field">
+        <label v-if="selectedProvider.startsWith('llm:') || selectedProvider === 'pi'" class="field">
           <span class="field__label">{{ t('mail.aiConfirm.model') }}</span>
           <UiSelect
             :options="modelOptions"
