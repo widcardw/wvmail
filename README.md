@@ -163,8 +163,29 @@ wails3 task package
 
 ### GitHub releases
 
-Push a version tag such as `v0.0.1` to build packages for macOS, Windows, and
-Linux and publish them to a GitHub Release:
+The release workflow runs when a `v*` tag is pushed. The helper keeps the two
+version sources and generated build assets in sync:
+
+```bash
+# Preview without writing, committing, or tagging
+node scripts/release.mjs 0.0.3 --dry-run
+
+# Bump, regenerate assets, commit, and create the annotated tag locally
+node scripts/release.mjs 0.0.3
+
+# Also push the branch and tag (this starts the GitHub workflow)
+node scripts/release.mjs 0.0.3 --push
+```
+
+The script updates `build/config.yml` (`info.version`) and
+`frontend/src/views/settings/About.vue`, runs
+`wails3 task common:update:build-assets` to regenerate `Info.plist`,
+Windows version resources and Linux packaging metadata, then commits
+`release v0.0.3` and tags it. Pushing is opt-in; use `--skip-assets` only when
+the platform assets are already current. `frontend/package.json` is not used by
+packaging and is deliberately left alone.
+
+If you prefer the manual path, push a tag directly:
 
 ```bash
 git tag v0.0.1
