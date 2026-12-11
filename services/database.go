@@ -2,6 +2,7 @@ package services
 
 import (
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sync"
 
@@ -227,6 +228,16 @@ func (m *DBManager) getDB() (*gorm.DB, error) {
 		&EmailTagOverride{},
 	); err != nil {
 		return nil, fmt.Errorf("failed to migrate database: %w", err)
+	}
+
+	// Older builds replaced a folder's summaries with the fetched page, so a
+	// message can still have its body but no list row (see
+	// restoreSummariesFromBodies). Rebuild those rows before the first list read,
+	// otherwise the UI keeps showing only the newest page forever.
+	if restored, err := restoreSummariesFromBodies(m.db); err != nil {
+		slog.Warn("cache: failed to restore summaries from cached bodies", "error", err)
+	} else if restored > 0 {
+		slog.Info("cache: restored cached mail into the folder lists", "rows", restored)
 	}
 
 	return m.db, nil

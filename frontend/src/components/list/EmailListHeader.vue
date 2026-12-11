@@ -22,10 +22,14 @@ const props = defineProps<{
   hasMore?: boolean
 }>()
 
-/** Pagination.Root needs a count; past the last loaded page it is a placeholder. */
-const paginationCount = computed(() =>
-  props.hasMore && props.page >= props.pageCount ? (props.page + 1) * props.pageSize : props.total,
-)
+/**
+ * Pagination.Root works in items, not pages: `count / page-size` is how many
+ * pages its triggers may walk. The backend's `has_more` can promise a page the
+ * cached row count does not cover yet, so the placeholder has to be at least
+ * `pageCount * pageSize` — passing `total` alone made Ark see one page and
+ * disabled both triggers even while the header displayed "1 / 2".
+ */
+const paginationCount = computed(() => Math.max(props.total, props.pageCount * props.pageSize))
 
 const emit = defineEmits<{
   refresh: []

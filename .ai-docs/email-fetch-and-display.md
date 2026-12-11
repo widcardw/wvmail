@@ -167,14 +167,46 @@ ListEmails（缓存优先）          FetchEmail（缓存优先）
 | `services/emailsearch.go` | `SearchEmails` 补 `FromCache: true` |
 | `frontend/src/stores/accounts.ts` | 新增 `hasMoreByFolder` / `currentHasMore`；`loadEmails`、`refreshFolder`、`emails-synced` 三条路径删掉 `ceil(total/ps)` 钳制，只在「目标页为空」时回退一页；`goToPage` 先把 `has_more` 置真再请求，避免用上一页的“没有更多”盖住已给出的下一页 |
 | `frontend/src/components/list/EmailList.vue` | `pageCount = max(已加载页数, currentPage + 1)`（`has_more` 为真时），否则分页器（`pages > 1` 才显示）根本不出现 |
-| `frontend/src/components/list/EmailListHeader.vue` | 新增 `hasMore` prop，`Pagination.Root` 的 `count` 在末尾多加一页占位 |
+| `frontend/src/components/list/EmailListHeader.vue` | 新增 `hasMore` prop，`Pagination.Root` 的 `count` 在末尾多加一页占位。**2026-12-11 修**：Ark 的 `count` 是「条目数」不是页数（`count / pageSize` 才是页数），原先只在 `page >= pageCount` 时补占位，page 1 仍传 `total`（20），Ark 算出 1 页并把 Prev/Next 都禁用，所以显示 1/2 却点不动。改为 `max(total, pageCount * pageSize)` |
+| `services/emailthreadpage.go` / `frontend/src/stores/accounts.ts` | 新增 `cached_row_total`（缓存里已知的会话行数），前端用它做稳定的页码分母：Foxmail 回填后直接显示 1/6，而不是 1/2 → 2/3 → 3/4 地长。`has_more` 仍是唯一的翻页依据 |
 | 汇总视图（全部收件箱等） | 每个文件夹按当前汇总页去拉对应页，不再永远只看第 1 页、也不会被 `total` 夹住 |
 
 **回归测试**：`services/emailthreadpage_test.go` 覆盖「缓存只有第 1 页也要报 has_more」「第 2 页直接走缓存」「第 3 页能取到最后 5 封并正确结束」。
 
-**排查“仍然只看到某个月的邮件”时的第一步**：看 `cache.db` 的 `cached_folder_meta.total` 与 `cached_emails` 行数。两者相等（如 2026-12-02 实测 Foxmail INBOX `total=25`、缓存 25 行、UID 3812–3836、最早 2026-11-08；SZU INBOX `total=15`、UID 316–330）说明服务端 `SELECT` 只报告这么多消息，**没有可翻的旧邮件前缀**，问题不在分页代码，而在：邮件已被服务端删除/归档、服务商按时间裁剪 IMAP 可见范围，或该文件夹本身就只有这些。只有 `total` 明显大于缓存行数而列表仍翻不动时，才怀疑分页。
+**排查“仍然只看到某个月的邮件”时的第一步**：看 `cache.db` 的 `cached_folder_meta.total`、`cached_emails` 行数**和 `cached_email_bodies` 行数**。只看前两者会得出错误结论：`total` 与 `cached_emails` 相等（如 2026-12-02 实测 Foxmail INBOX `total=25`、缓存 25 行、UID 3812–3836、最早 2026-11-08；SZU INBOX `total=15`、UID 316–330）只能说明**服务端当前 `SELECT` 只报告这么多消息**，不能说明本地没有更早的邮件——正文缓存是另一张表，2026-12-11 就查到 Foxmail INBOX 有 106 条正文（最早 2026-05-19），其中 84 条没有对应的 summary 行。详见 §2.4e。
 
 **界面当前运行的是 `bin/wvmail` 或 `bin/wvmail.dev.app`**：`wails3 dev` 才热重载；只改源码不重新构建时，看到的仍是旧逻辑。比对二进制 mtime 与 `logs/app.log` 的最后启动时间即可确认。
+
+### 2.4e 本地正文缓存里的旧邮件：从 `cached_email_bodies` 回填（2026-12-11 修）
+
+**症状**：Foxmail / SZU 的 INBOX 只显示最近一个月的邮件；`cached_folder_meta.total` 和 `cached_emails` 行数都对得上（Foxmail 23 对 23），看起来服务端就只有这些。
+
+**之前结论的错**：2026-12-02 只比了 `total` 与 `cached_emails`，漏掉了 `cached_email_bodies`。2026-12-11 实测同一份 `cache.db`：
+
+| 表 | Foxmail INBOX | 说明 |
+|---|---|---|
+| `cached_folder_meta` | `total=23`，`uid_next=3841` | 服务端当前只暴露 UID 3818–3840 |
+| `cached_emails` | 23 行，UID 3818–3840 | 列表只读这张表 |
+| `cached_email_bodies` | **106 行**，UID 3636–3840 | 其中 84 行 UID 3636–3733（2026-05-19 至 08-06）没有 summary |
+
+**成因**：早期 `SaveEmails` 是「先删掉该文件夹的全部 summary，再插入刚抓到的那一页」。而正文是在**打开邮件时**单独写进 `cached_email_bodies` 的，所以每次刷新只保住当前页的 summary，更早的 summary 被删掉，正文却留了下来。后来 `SaveEmails` 改成按 UID upsert（见 `b8ae3c3` 前后），不会再继续丢，但已经被删掉的 summary 没有回填——于是「本地有正文、列表看不见」。
+
+**改法**：
+
+| 位置 | 改动 |
+|---|---|
+| `services/databaseemail.go` `restoreSummariesFromBodies` | 对每条没有对应 `cached_emails` 行的 `cached_email_bodies` 行，按 account+folder+uid 插回一条 summary（subject/from/to/date/flags/threading headers 全部来自正文行）。幂等，已有 summary 的行不动 |
+| `services/database.go` `getDB` | AutoMigrate 之后执行一次回填；失败只记 warn，不阻塞启动 |
+| `services/emailservice.go` `pruneStaleCachedEmails` | 不再把「UID SEARCH 没返回」一律当成已删除。只有 UID ≥ `UIDNEXT`（不可能存在），或 UID 落在服务端可见范围 `[oldest, UIDNEXT)` 内却没被搜到，才删除；比 `oldest` 还旧的缓存行保留为本地存档 |
+| `services/emailservice.go` `oldestVisibleUID` | 用 `FETCH 1 (UID)` 取服务端当前最老的 UID；只在确实有 stale 行时才发，且探测失败时保守保留 |
+| `services/emailthreadpage.go` | 把最新一页的 `UIDNEXT` 传给 prune，使会话分页路径与消息分页路径同一套判断 |
+
+**能恢复什么、不能恢复什么**：只有**打开过**（正文被缓存）的旧邮件能回填；从未打开、又被服务端隐藏的邮件本地没有任何副本，IMAP 也不会再返回，无法恢复。回填的行 `IsRead` 置真（正文只会在打开时写入），`is_bulk` 没有来源，保持 false。
+
+**回归测试**：`TestRestoreSummariesFromBodiesRebuildsMissingListRows`（回填、幂等、字段/已读状态）、`TestRefreshKeepsCachedMailOlderThanServerWindow`（服务端删掉最老两封后，缓存里的更旧邮件和正文都保留）、`TestStaleUIDIsGoneClassification`（UIDNEXT / oldest 边界）。
+
+**还有一处未做**：这些回填行在 UI 上和服务端仍存在的邮件长得一样，没有「仅本地缓存」标记；`cached_folder_meta.total` 仍是服务端数量（23），分页分母用 `cached_row_total`（缓存已知的会话行数），`has_more` 决定是否还有下一页，所以页数可以超过 `ceil(total/pageSize)`。若将来要显示「本地存档」分组或角标，应给 `EmailSummary` 加 `cached_only` 字段，而不是再靠推断。
+
 
 ### 2.5 已知的获取层缺陷（尚未改）
 
@@ -393,8 +425,9 @@ Referer/Cookie 剥离。
 | 抄送标签从硬编码 `"Cc:"` 改为 i18n `search.cc`；`to`/`cc` 为空时整行不渲染 | `EmailHeader.vue` | 英文界面里 `Cc:` 与中文混排；空行只剩一个孤零零的标签 |
 | **邮件列表长主题单行省略** | `components/list/EmailListItem.vue` | `.email-subject` 改用 WebKit 单行 clamp 并补齐宽度约束；原先长主题会在列表边缘被硬裁、没有 `…`，还会把右侧日期挤出可视区域 |
 | **详情页删除邮件** | `services/emaildelete.go`、`EmailService.DeleteEmail`、`stores/accounts.ts`、`EmailDetail.vue`、`EmailActionBar.vue` | 普通文件夹使用 IMAP `MOVE` 移到垃圾箱；邮件已在垃圾箱时永久删除。删除前先确认 UID 仍在源文件夹；如果已被网页版/其他客户端移走，则只清理本地陈旧缓存并视为成功。成功后清理摘要/正文缓存、星标快照、聚合/搜索列表和角标，并清空阅读区，不自动打开相邻邮件。前端先弹现有 `ConfirmDialog`，删除期间锁定按钮与对话框。`services/emaildelete_test.go` 用内存 IMAP 服务器覆盖移动到 Trash、Trash 内永久删除，以及陈旧 UID 清理 |
-| **刷新时清理服务器已删除的缓存行** | `services/emailservice.go` `pruneStaleCachedEmails`、`services/databaseemail.go` `PruneEmails`、测试 `emaildelete_test.go` | `SaveEmails` 仍按 UID upsert 以保留翻页缓存，但刷新后会检查已缓存 UID；网页版删除邮件后，下一次刷新会移除本地旧行，不再出现「网页已删除但列表仍在」 |
+| **刷新时清理服务器已删除的缓存行** | `services/emailservice.go` `pruneStaleCachedEmails`、`services/databaseemail.go` `PruneEmails`、测试 `emaildelete_test.go` | `SaveEmails` 仍按 UID upsert 以保留翻页缓存，但刷新后会检查已缓存 UID；网页版删除邮件后，下一次刷新会移除本地旧行，不再出现「网页已删除但列表仍在」。2026-12 起只删除 UID 落在服务端可见范围 `[oldest, UIDNEXT)` 的缓存行，比 `oldest` 更旧的行保留为本地存档（服务商可能只是不再通过 IMAP 暴露旧邮件） |
 | **文件夹分页改由后端 `has_more` 决定**（2026-12） | `services/emailthreadpage.go`、`services/emailservice.go`、`stores/accounts.ts`、`EmailList.vue`、`EmailListHeader.vue`、`types/email.ts` | 前端把「缓存的会话数 / 20」当总页数，翻到第 2 页后被夹回，旧邮件永远请求不到。详见 §2.4d |
+| **从正文缓存回填丢失的列表行**（2026-12-11） | `services/databaseemail.go` `restoreSummariesFromBodies`、`services/database.go` `getDB`、`services/emailservice.go` `pruneStaleCachedEmails` / `oldestVisibleUID` | 早期 `SaveEmails` 每次刷新先清空文件夹 summary，只留当前页；打开过邮件的正文仍留在 `cached_email_bodies`，列表却看不到。启动时把没有 summary 的正文行回填成 summary，并让 prune 保留服务端可见窗口之外的本地邮件。详见 §2.4e |
 
 ---
 

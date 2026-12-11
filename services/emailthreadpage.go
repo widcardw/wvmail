@@ -81,10 +81,11 @@ func threadPageResponse(
 	page, pageSize = normalizePage(page, pageSize)
 	rows := threadRows(cached)
 	resp := &EmailPageResponse{
-		Emails:    paginateSlices(rows, page, pageSize),
-		Total:     total,
-		FromCache: fromCache,
-		UIDNext:   uidNext,
+		Emails:         paginateSlices(rows, page, pageSize),
+		Total:          total,
+		CachedRowTotal: len(rows),
+		FromCache:      fromCache,
+		UIDNext:        uidNext,
 	}
 	threadRange(resp, resp.Emails, len(cached), total, page, pageSize)
 	return resp
@@ -170,6 +171,10 @@ func (s *EmailService) threadPageOn(
 	page, pageSize = normalizePage(page, pageSize)
 
 	nextPage := 1
+	// UIDNEXT from the newest page tells prune which cached rows cannot exist in
+	// this UID space. Zero only before the first fetch, which is also the only
+	// case where prune is not reached.
+	newestUIDNext := uint32(0)
 	if refreshNewest {
 		// The cache can only page backwards through conversations within the
 		// pages it holds, so the newest page is refreshed first: going back to an
@@ -177,8 +182,10 @@ func (s *EmailService) threadPageOn(
 		// When the request is page 1 itself there is nothing to do afterwards:
 		// listing the newest page past its boundary would cost more fetches for
 		// a page that is already complete.
-		if _, err := s.fetchAndCacheMessagePage(client, account, folder, 1, pageSize); err != nil {
+		if newest, err := s.fetchAndCacheMessagePage(client, account, folder, 1, pageSize); err != nil {
 			return nil, err
+		} else {
+			newestUIDNext = newest.UIDNext
 		}
 		if page <= 1 {
 			cached, err := s.db.LoadEmails(account.ID, folder)
@@ -200,7 +207,7 @@ func (s *EmailService) threadPageOn(
 		// longer has before grouping, otherwise a message deleted elsewhere keeps
 		// its conversation alive in this list.
 		if cached, err := s.db.LoadEmails(account.ID, folder); err == nil && len(cached) > 0 {
-			if _, pruneErr := s.pruneStaleCachedEmails(client, account, folder, cached); pruneErr != nil {
+			if _, pruneErr := s.pruneStaleCachedEmails(client, account, folder, cached, newestUIDNext); pruneErr != nil {
 				slog.Warn("cache: failed to prune stale emails",
 					"account", account, "folder", folder, "error", pruneErr)
 			}

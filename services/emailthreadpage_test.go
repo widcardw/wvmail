@@ -34,6 +34,9 @@ func TestThreadPageResponsePaginatesConversationsNotMessages(t *testing.T) {
 	if page1.ThreadTotal != 2 {
 		t.Fatalf("thread total = %d, want the 2 rows this page carries", page1.ThreadTotal)
 	}
+	if page1.CachedRowTotal != 3 {
+		t.Fatalf("cached row total = %d, want all 3 conversations known to the cache", page1.CachedRowTotal)
+	}
 	if len(page1.Emails) != 2 || page1.Emails[0].ThreadID != "a" || page1.Emails[1].ThreadID != "b" {
 		t.Fatalf("page 1 = %+v, want threads a then b", page1.Emails)
 	}

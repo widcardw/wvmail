@@ -67,6 +67,88 @@ func TestMarkEmailReadIsScopedToFolder(t *testing.T) {
 	}
 }
 
+// The old SaveEmails replaced a folder's summaries with the page it had just
+// fetched, but bodies written by opening a message survived. The repair has to
+// bring those messages back into the list, and it must not duplicate rows that
+// still have a summary.
+func TestRestoreSummariesFromBodiesRebuildsMissingListRows(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	db := NewDBManager()
+	for _, body := range []*EmailDetail{
+		{
+			UID:       7,
+			Subject:   "old message",
+			From:      "Sender <sender@example.com>",
+			FromName:  "Sender",
+			FromAddr:  "sender@example.com",
+			To:        []string{"user@example.com"},
+			Date:      "2026-06-01T10:00:00Z",
+			BodyText:  "still readable offline",
+			Flags:     []string{`\Seen`},
+			MessageID: "<old-7@example.com>",
+		},
+		{
+			UID:      8,
+			Subject:  "unread at cache time",
+			Date:     "2026-06-02T10:00:00Z",
+			BodyText: "body",
+		},
+	} {
+		if err := db.SaveEmailBody("acct", "INBOX", body); err != nil {
+			t.Fatalf("SaveEmailBody(uid %d): %v", body.UID, err)
+		}
+	}
+	if err := db.SaveEmails("acct", "INBOX", []EmailSummary{{UID: 9, Subject: "has a summary"}}); err != nil {
+		t.Fatalf("SaveEmails: %v", err)
+	}
+
+	restored, err := db.RestoreSummariesFromBodies()
+	if err != nil {
+		t.Fatalf("RestoreSummariesFromBodies: %v", err)
+	}
+	if restored != 2 {
+		t.Fatalf("restored = %d, want 2", restored)
+	}
+
+	emails, err := db.LoadEmails("acct", "INBOX")
+	if err != nil {
+		t.Fatalf("LoadEmails: %v", err)
+	}
+	if len(emails) != 3 {
+		t.Fatalf("list rows = %d, want the two restored bodies plus the existing summary", len(emails))
+	}
+	byUID := make(map[uint32]EmailSummary, len(emails))
+	for _, email := range emails {
+		byUID[email.UID] = email
+	}
+	restoredSeven, ok := byUID[7]
+	if !ok {
+		t.Fatal("uid 7 was not restored into the folder list")
+	}
+	if restoredSeven.Subject != "old message" || restoredSeven.FromAddr != "sender@example.com" {
+		t.Errorf("restored summary = %+v, want the body's subject/sender", restoredSeven)
+	}
+	if len(restoredSeven.To) != 1 || restoredSeven.To[0] != "user@example.com" {
+		t.Errorf("restored recipients = %v, want the body's recipients", restoredSeven.To)
+	}
+	if !restoredSeven.IsRead {
+		t.Error("a message whose body was cached was opened, so it should restore as read")
+	}
+	if !byUID[8].IsRead {
+		t.Error("restored rows default to read: their body can only come from opening them")
+	}
+
+	// Running the repair again is a no-op, not a stream of duplicate rows.
+	again, err := db.RestoreSummariesFromBodies()
+	if err != nil {
+		t.Fatalf("RestoreSummariesFromBodies (2nd): %v", err)
+	}
+	if again != 0 {
+		t.Errorf("second repair restored %d rows, want 0", again)
+	}
+}
+
 // UIDNEXT has to survive the cache round trip: the frontend compares it against a
 // later STATUS to decide whether opening a folder needs a fetch at all, so a value
 // that resets to 0 on restart would make every folder open dial IMAP once more.

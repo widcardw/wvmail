@@ -66,6 +66,10 @@ const pageCount = computed(() => {
   const total = accountsStore.currentTotal
   const ps = accountsStore.pageSize
   let pages = total > 0 ? Math.ceil(total / ps) : 1
+  // The page on screen is always part of the list. Without this, a denominator
+  // derived from the current page's rows fell to 1 on the last page and the
+  // pager (rendered only for more than one page) disappeared under the user.
+  pages = Math.max(pages, accountsStore.currentPage)
   // Folder pages are conversations, and the count only covers the messages the
   // cache has fetched. The backend's has_more is the one signal that older mail
   // exists, so it must never be hidden behind the cached conversation count.

@@ -171,6 +171,80 @@ func (m *DBManager) LoadEmails(accountID, folderName string) ([]EmailSummary, er
 	return emails, nil
 }
 
+// restoreSummariesFromBodies rebuilds list rows from cached bodies that no
+// longer have a summary row.
+//
+// SaveEmails used to replace the whole folder cache with the page it had just
+// fetched. Bodies are written separately, when a message is opened, so a
+// refresh could wipe the list rows while the full message stayed on disk: the
+// message was still openable by UID, but the folder list, search and thread
+// grouping — all of which start from cached_emails — could not find it.
+// Inserting the missing summaries makes the list cover everything the body
+// cache can open. The repair is idempotent: a body that still has a summary is
+// left untouched.
+func restoreSummariesFromBodies(db *gorm.DB) (int64, error) {
+	var bodies []CachedEmailBody
+	if err := db.Raw(`
+		SELECT b.* FROM cached_email_bodies b
+		WHERE NOT EXISTS (
+			SELECT 1 FROM cached_emails e
+			WHERE e.account_id = b.account_id
+			  AND e.folder_name = b.folder_name
+			  AND e.uid = b.uid
+		)`).Scan(&bodies).Error; err != nil {
+		return 0, fmt.Errorf("find cached bodies without summaries: %w", err)
+	}
+	if len(bodies) == 0 {
+		return 0, nil
+	}
+
+	var restored int64
+	err := db.Transaction(func(tx *gorm.DB) error {
+		for _, body := range bodies {
+			// A body is cached when the message is opened, so the message was
+			// read even if the lost summary was the only row carrying IsRead.
+			// The flags themselves are copied as they were.
+			summary := CachedEmail{
+				AccountID:  body.AccountID,
+				FolderName: body.FolderName,
+				UID:        body.UID,
+				MessageID:  body.MessageID,
+				InReplyTo:  body.InReplyTo,
+				References: body.References,
+				Subject:    body.Subject,
+				From:       body.From,
+				FromName:   body.FromName,
+				FromAddr:   body.FromAddr,
+				To:         body.To,
+				Date:       body.Date,
+				Flags:      body.Flags,
+				IsRead:     true,
+			}
+			if err := tx.Create(&summary).Error; err != nil {
+				return fmt.Errorf("restore summary uid=%d: %w", body.UID, err)
+			}
+			restored++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return restored, nil
+}
+
+// RestoreSummariesFromBodies repairs one cache by rebuilding missing list rows
+// from the cached message bodies. It is exposed for tests and for a future
+// maintenance action; getDB runs it on every open so the repair survives a
+// restart.
+func (m *DBManager) RestoreSummariesFromBodies() (int64, error) {
+	db, err := m.getDB()
+	if err != nil {
+		return 0, err
+	}
+	return restoreSummariesFromBodies(db)
+}
+
 // SearchEmails searches cached summaries and any cached message bodies. The
 // cache is intentionally used instead of an external search index: it keeps
 // the desktop app offline-friendly and is sufficient for the current data set.

@@ -252,6 +252,13 @@ type EmailPageResponse struct {
 	// boundary once the fetch loop got that far). A pager that divided it by the
 	// page size capped real mailboxes at one or two pages; see HasMore.
 	ThreadTotal int `json:"thread_total"`
+	// CachedRowTotal is how many conversation rows the local cache currently
+	// knows for the folder across all pages. The pager uses it as a stable
+	// denominator so the header does not grow 1/2, 2/3, 3/4 while walking the
+	// cache. It is a display hint only: HasMore still decides whether a next page
+	// exists, because older mail can merge two cached conversations and a stale
+	// hint must never hide a real page.
+	CachedRowTotal int `json:"cached_row_total"`
 	// HasMore says that the folder holds at least one conversation row after the
 	// last row of this page, so the pager can offer a next page. It is the only
 	// page bound the frontend may use for folder pages, because only the backend
@@ -340,7 +347,7 @@ func (s *EmailService) fetchEmailsOn(client *imapclient.Client, account EmailAcc
 		// messages deleted in another client would otherwise stay in the cache
 		// forever. Check only the cached UIDs: the cache is much smaller than a
 		// large mailbox and this keeps reconciliation proportional to it.
-		if pruned, pruneErr := s.pruneStaleCachedEmails(client, account, folder, cached); pruneErr != nil {
+		if pruned, pruneErr := s.pruneStaleCachedEmails(client, account, folder, cached, fetched.UIDNext); pruneErr != nil {
 			slog.Warn("cache: failed to prune stale emails",
 				"account", account, "folder", folder, "error", pruneErr)
 		} else {
@@ -547,11 +554,19 @@ func newEmailsSinceUIDNext(emails []EmailSummary, uidNext uint32) []EmailSummary
 // pruneStaleCachedEmails checks the cached UIDs against the selected mailbox.
 // It asks only about cached UIDs rather than fetching SEARCH ALL, so the cost is
 // proportional to the pages this client has actually stored.
+//
+// A missing UID is not proof that the message was deleted: providers such as
+// QQ/Foxmail can stop exposing older mail through IMAP while the local body
+// cache still holds it. Only remove a row when the server's UID space proves it
+// is gone — a UID at or above UIDNEXT never existed, and a UID inside the
+// visible range [oldest, UIDNEXT) that the search did not return was deleted.
+// Rows below the oldest visible message stay cached: they are the local archive.
 func (s *EmailService) pruneStaleCachedEmails(
 	client *imapclient.Client,
 	account EmailAccount,
 	folder string,
 	cached []EmailSummary,
+	uidNext uint32,
 ) ([]EmailSummary, error) {
 	if len(cached) == 0 {
 		return cached, nil
@@ -574,23 +589,85 @@ func (s *EmailService) pruneStaleCachedEmails(
 	}
 
 	stale := make([]uint32, 0)
-	kept := make([]EmailSummary, 0, len(cached))
 	for _, email := range cached {
-		if _, ok := existing[email.UID]; ok {
-			kept = append(kept, email)
-		} else {
+		if _, ok := existing[email.UID]; !ok {
 			stale = append(stale, email.UID)
 		}
 	}
 	if len(stale) == 0 {
 		return cached, nil
 	}
-	if err := s.db.PruneEmails(account.ID, folder, stale); err != nil {
+
+	oldest := uint32(0)
+	needOldest := false
+	for _, uid := range stale {
+		if uidNext == 0 || uid < uidNext {
+			needOldest = true
+			break
+		}
+	}
+	if needOldest {
+		oldest, _ = oldestVisibleUID(client)
+	}
+
+	removable := make([]uint32, 0, len(stale))
+	kept := make([]EmailSummary, 0, len(cached))
+	for _, email := range cached {
+		if _, ok := existing[email.UID]; ok {
+			kept = append(kept, email)
+			continue
+		}
+		if staleUIDIsGone(email.UID, oldest, uidNext) {
+			removable = append(removable, email.UID)
+			continue
+		}
+		kept = append(kept, email)
+	}
+	if len(removable) == 0 {
+		slog.Debug("cache: kept emails outside the server's visible UID range",
+			"account", account, "folder", folder, "count", len(stale))
+		return kept, nil
+	}
+	if err := s.db.PruneEmails(account.ID, folder, removable); err != nil {
 		return cached, fmt.Errorf("removing stale cached emails failed: %w", err)
 	}
 	slog.Debug("cache: pruned stale emails",
-		"account", account, "folder", folder, "count", len(stale))
+		"account", account, "folder", folder, "count", len(removable),
+		"kept", len(stale)-len(removable))
 	return kept, nil
+}
+
+// staleUIDIsGone reports whether a cached UID that the mailbox search did not
+// return can be deleted safely.
+//
+// uidNext is the mailbox's next UID (0 when unknown); oldest is the lowest UID
+// the server still exposes (0 when the probe failed). A UID at or above uidNext
+// cannot exist in this UID space. A UID below the oldest visible message is
+// ambiguous — deleted elsewhere or simply hidden by a provider that only offers
+// a recent window — so it is kept.
+func staleUIDIsGone(uid, oldest, uidNext uint32) bool {
+	if uidNext > 0 && uid >= uidNext {
+		return true
+	}
+	if oldest == 0 {
+		return false
+	}
+	return uid >= oldest
+}
+
+// oldestVisibleUID asks the selected mailbox for its lowest UID (sequence
+// number 1, the oldest arrival). It is only called when a cached UID needs the
+// visibility check, so a refresh with no stale rows pays nothing.
+func oldestVisibleUID(client *imapclient.Client) (uint32, bool) {
+	var seqSet imap.SeqSet
+	seqSet.AddNum(1)
+	fetchCmd := client.Fetch(seqSet, &imap.FetchOptions{UID: true})
+	buffers, err := fetchCmd.Collect()
+	fetchCmd.Close()
+	if err != nil || len(buffers) == 0 {
+		return 0, false
+	}
+	return uint32(buffers[0].UID), true
 }
 
 // emailSummaryFromBuffer is shared by the folder page fetch and the flagged-mail

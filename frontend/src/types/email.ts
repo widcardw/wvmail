@@ -100,6 +100,12 @@ export interface EmailPageResponse {
    */
   thread_total?: number
   /**
+   * Conversation rows the cache knows for the folder across all pages. The pager
+   * uses it for a stable page denominator; `has_more` is still the only page
+   * bound, because older mail can merge cached conversations.
+   */
+  cached_row_total?: number
+  /**
    * The folder holds at least one conversation after this page. This is the only
    * page bound the folder pager may use: only the backend knows how far it has
    * walked into the mailbox.

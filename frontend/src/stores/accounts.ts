@@ -519,6 +519,16 @@ export const useAccountsStore = defineStore('accounts', () => {
   }
 
   /**
+   * The folder pager's denominator: conversation rows the cache already holds.
+   * This is stable while walking the cache (the page itself only carries
+   * `thread_total` rows), so the header does not grow 1/2, 2/3, 3/4. `has_more`
+   * still decides whether another page exists; the value is only a display hint.
+   */
+  function knownRowTotal(resp: EmailPageResponse | null, fallback: number): number {
+    return resp?.cached_row_total ?? resp?.thread_total ?? fallback
+  }
+
+  /**
    * Refresh the per-folder counters from the server (STATUS … MESSAGES UIDNEXT
    * UNSEEN, one connection for the whole folder list). Failures are logged only:
    * badges are decoration, and the previous counts are still the best guess.
@@ -594,7 +604,7 @@ export const useAccountsStore = defineStore('accounts', () => {
         : await EmailService.ListThreadPage(account, folder, page, ps)
       if (!folderRequestIsCurrent(key, requestId)) return false
       const total = resp?.total ?? 0
-      const rowTotal = activeTagIDs.length ? total : (resp?.thread_total ?? total)
+      const rowTotal = activeTagIDs.length ? total : knownRowTotal(resp, total)
       if (activeTagIDs.length) {
         // Tag-filtered pages are messages from one cached set: their total is exact.
         const maxPages = total > 0 ? Math.ceil(total / ps) : 1
@@ -670,7 +680,7 @@ export const useAccountsStore = defineStore('accounts', () => {
         : await EmailService.RefreshThreadPage(account, folder, cur, pageSize)
       if (!folderRequestIsCurrent(key, requestId)) return
       const total = resp?.total ?? 0
-      const rowTotal = tagFiltered ? total : (resp?.thread_total ?? total)
+      const rowTotal = tagFiltered ? total : knownRowTotal(resp, total)
       // Tag-filtered pages are exact message counts; folder pages are bounded by
       // the backend's has_more, so the page on screen is never clamped to the
       // number of conversations the cache happens to hold.
@@ -698,7 +708,7 @@ export const useAccountsStore = defineStore('accounts', () => {
         if (!folderRequestIsCurrent(key, requestId)) return
         emailsByFolder.value[key] = clamped?.emails ?? []
         emailTotalByFolder.value[key] = clamped?.total ?? 0
-        threadTotalByFolder.value[key] = clamped?.thread_total ?? clamped?.total ?? 0
+        threadTotalByFolder.value[key] = knownRowTotal(clamped, clamped?.total ?? 0)
         hasMoreByFolder.value[key] = clamped?.has_more ?? false
         currentPageByFolder.value[key] = next
         recordSnapshot(key, clamped)
@@ -800,7 +810,7 @@ export const useAccountsStore = defineStore('accounts', () => {
                 return
               }
               const total = resp?.total ?? 0
-              const rowTotal = resp?.thread_total ?? total
+              const rowTotal = knownRowTotal(resp, total)
               // The page on screen stays put; only an empty page means the list
               // shrank below it (the cached conversation count is not a bound).
               const page = (resp?.emails ?? []).length === 0 && want > 1 ? want - 1 : want
@@ -816,7 +826,7 @@ export const useAccountsStore = defineStore('accounts', () => {
                   if (!folderRequestIsCurrent(key, requestId)) return
                   emailsByFolder.value[key] = p2?.emails ?? []
                   emailTotalByFolder.value[key] = p2?.total ?? 0
-                  threadTotalByFolder.value[key] = p2?.thread_total ?? p2?.total ?? 0
+                  threadTotalByFolder.value[key] = knownRowTotal(p2, p2?.total ?? 0)
                   hasMoreByFolder.value[key] = p2?.has_more ?? false
                   currentPageByFolder.value[key] = page
                   recordSnapshot(key, p2)
