@@ -144,7 +144,7 @@ export function useMailAIAssist(options: MailAIAssistOptions) {
       const result = await AIAssistService.SummarizeText({
         Text: text,
         TargetLang: '',
-        Engine: 'llm',
+        Engine: selection.engine ?? '',
         LLMConfigName: selection.llmConfigName ?? '',
         LLMModel: selection.llmModel ?? '',
         Instruction: '',

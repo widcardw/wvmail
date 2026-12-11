@@ -211,6 +211,7 @@ const zhCN = {
       no_llm: '还没有可用的 LLM 配置，请先在设置 → LLM 中添加。',
       no_model: '所选配置没有可用模型，请先在设置中补全。',
       deepl_no_key: 'DeepL Auth Key 尚未配置。',
+      pi_label: 'Pi（本地 Agent）',
     },
     tags: {
       edit: '编辑邮件标签',
@@ -269,6 +270,7 @@ const zhCN = {
       generating: '生成中',
       no_selection: '请先在正文中选中要优化的文本。',
       no_llm: '未找到可用的 LLM 配置，请先在设置中添加。',
+      local_agent: '将通过本机 Pi（实验性）润色；不启用工具、不保存会话。',
       no_model: '所选配置没有可用模型。',
       error: 'AI 润色失败',
     },
@@ -743,6 +745,20 @@ const zhCN = {
       llm_model: '模型',
       ai_hint:
         '翻译可以使用 LLM 或 DeepL；邮件总结始终使用 LLM。这里的模型也会成为翻译和总结弹窗的默认选择。',
+      local_agent_title: '本地 Agent（实验性）',
+      local_agent_hint:
+        '启用后，翻译、摘要和润色都通过本机的 Pi 执行，上方 LLM/DeepL 选择暂时不生效。Pi 不启用工具、不保存会话，工作目录是临时空目录；邮件正文会经 Pi 发往它配置的模型服务。',
+      local_agent_enable: '使用 Pi 处理 AI 辅助',
+      local_agent_enable_hint: '仅影响翻译、摘要和写信页的 AI 润色。',
+      local_agent_path: 'Pi 可执行文件',
+      local_agent_path_placeholder: '自动检测，或填写完整路径',
+      local_agent_detect: '检测',
+      local_agent_ready: '已找到 Pi {version}',
+      local_agent_test: '测试',
+      local_agent_no_path: '请先设置 Pi 路径',
+      local_agent_not_found: '未找到 Pi',
+      local_agent_test_ok: 'Pi 可用',
+      local_agent_test_failed: 'Pi 测试失败：{message}',
       confirm_title: '隐私与确认',
       skip_confirm: '直接执行 AI 操作',
       skip_confirm_hint:

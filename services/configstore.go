@@ -258,6 +258,9 @@ func readConfig() (AppConfig, error) {
 	if cfg.TranslationConfig.DefaultEngine == "" {
 		cfg.TranslationConfig.DefaultEngine = "llm"
 	}
+	if cfg.TranslationConfig.LocalAgent.Kind == "" {
+		cfg.TranslationConfig.LocalAgent.Kind = "pi"
+	}
 	if cfg.LLMConfigs == nil {
 		cfg.LLMConfigs = []LLMConfig{}
 	}

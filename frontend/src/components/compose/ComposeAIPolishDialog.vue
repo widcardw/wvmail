@@ -35,6 +35,10 @@ const result = ref('')
 /** Incremented on each request so stale responses are ignored. */
 let requestToken = 0
 
+const localAgentEnabled = computed(
+  () => config.value?.TranslationConfig?.LocalAgent?.Enabled === true,
+)
+
 const providerOptions = computed(() =>
   llmConfigs.value.map((cfg) => ({ label: cfg.Name, value: cfg.Name })),
 )
@@ -47,13 +51,11 @@ const modelOptions = computed(() =>
   llmModels(selectedConfig.value ?? undefined).map((model) => ({ label: model, value: model })),
 )
 
-const canGenerate = computed(
-  () =>
-    !generating.value &&
-    !loading.value &&
-    Boolean(sourceDraft.value.trim()) &&
-    Boolean(selectedProvider.value && selectedModel.value),
-)
+const canGenerate = computed(() => {
+  if (generating.value || loading.value || !sourceDraft.value.trim()) return false
+  if (localAgentEnabled.value) return true
+  return Boolean(selectedProvider.value && selectedModel.value)
+})
 
 const canReplace = computed(() => !generating.value && Boolean(result.value.trim()))
 
@@ -86,6 +88,11 @@ async function load() {
     const cfg = await ConfigService.GetConfig()
     config.value = cfg
     llmConfigs.value = (cfg.LLMConfigs ?? []) as LLMConfig[]
+    if (cfg.TranslationConfig?.LocalAgent?.Enabled) {
+      selectedProvider.value = ''
+      selectedModel.value = ''
+      return
+    }
     const preferredName =
       cfg.TranslationConfig?.PolishLLMConfigName || cfg.TranslationConfig?.LLMConfigName || ''
     const name = llmConfigs.value.some((c) => c.Name === preferredName)
@@ -128,7 +135,7 @@ async function generate() {
       Instruction: instruction.value,
       LLMConfigName: selectedProvider.value,
       LLMModel: selectedModel.value,
-      Engine: 'llm',
+      Engine: localAgentEnabled.value ? 'pi' : 'llm',
       TargetLang: '',
     })
     if (token !== requestToken) return
@@ -168,8 +175,11 @@ function close() {
       </UiAlert>
 
       <p v-if="loading" class="polish-state">{{ t('mail.aiConfirm.loading') }}</p>
-      <UiAlert v-else-if="llmConfigs.length === 0" tone="warning">
+      <UiAlert v-else-if="llmConfigs.length === 0 && !localAgentEnabled" tone="warning">
         {{ t('compose.ai.no_llm') }}
+      </UiAlert>
+      <UiAlert v-else-if="localAgentEnabled" tone="info">
+        {{ t('compose.ai.local_agent') }}
       </UiAlert>
 
       <Field.Root class="field">
@@ -187,7 +197,7 @@ function close() {
         />
       </Field.Root>
 
-      <div class="polish-model-row">
+      <div v-if="!localAgentEnabled" class="polish-model-row">
         <label class="field polish-model-field">
           <span class="field__label">{{ t('mail.aiConfirm.provider') }}</span>
           <UiSelect

@@ -48,7 +48,14 @@ const confirmLabel = computed(
     t(isTranslation.value ? 'mail.aiConfirm.confirm.translate' : 'mail.aiConfirm.confirm.summarize'),
 )
 
+const localAgentEnabled = computed(
+  () => config.value?.TranslationConfig?.LocalAgent?.Enabled === true,
+)
+
 const providerOptions = computed(() => {
+  if (localAgentEnabled.value) {
+    return [{ label: t('mail.aiConfirm.pi_label'), value: 'pi' }]
+  }
   const options = llmConfigs.value.map((cfg) => ({
     label: cfg.Name,
     value: `llm:${cfg.Name}`,
@@ -75,6 +82,7 @@ const modelOptions = computed(() =>
 const canConfirm = computed(() => {
   if (loading.value || !selectedProvider.value) return false
   if (selectedProvider.value === 'deepl') return true
+  if (selectedProvider.value === 'pi') return true
   return Boolean(selectedConfig.value && selectedModel.value)
 })
 
@@ -97,6 +105,7 @@ const warning = computed(() => {
     return t('mail.aiConfirm.no_model')
   }
   if (
+    !localAgentEnabled.value &&
     llmConfigs.value.length === 0 &&
     (!isTranslation.value || !config.value?.TranslationConfig?.DeepLAuthKey)
   ) {
@@ -136,16 +145,21 @@ async function load() {
     const savedModel = cfg.TranslationConfig?.LLMModel ?? ''
     defaultModel.value = models.includes(savedModel) ? savedModel : (models[0] ?? '')
 
-    const useDeepL =
-      isTranslation.value &&
-      Boolean(cfg.TranslationConfig?.DeepLAuthKey) &&
-      (cfg.TranslationConfig?.DefaultEngine === 'deepl' || !defaultConfigName.value)
-    selectedProvider.value = useDeepL
-      ? 'deepl'
-      : defaultConfigName.value
-        ? `llm:${defaultConfigName.value}`
-        : ''
-    selectedModel.value = defaultModel.value
+    if (cfg.TranslationConfig?.LocalAgent?.Enabled) {
+      selectedProvider.value = 'pi'
+      selectedModel.value = ''
+    } else {
+      const useDeepL =
+        isTranslation.value &&
+        Boolean(cfg.TranslationConfig?.DeepLAuthKey) &&
+        (cfg.TranslationConfig?.DefaultEngine === 'deepl' || !defaultConfigName.value)
+      selectedProvider.value = useDeepL
+        ? 'deepl'
+        : defaultConfigName.value
+          ? `llm:${defaultConfigName.value}`
+          : ''
+      selectedModel.value = defaultModel.value
+    }
   } catch (loadError) {
     error.value = String(loadError)
   } finally {
@@ -179,11 +193,13 @@ function confirm() {
   const selection: AIAssistSelection =
     selectedProvider.value === 'deepl'
       ? { engine: 'deepl' }
-      : {
-          engine: 'llm',
-          llmConfigName: selectedConfig.value?.Name ?? '',
-          llmModel: selectedModel.value,
-        }
+      : selectedProvider.value === 'pi'
+        ? { engine: 'pi' }
+        : {
+            engine: 'llm',
+            llmConfigName: selectedConfig.value?.Name ?? '',
+            llmModel: selectedModel.value,
+          }
   emit('confirm', selection, dontAsk.value)
 }
 </script>

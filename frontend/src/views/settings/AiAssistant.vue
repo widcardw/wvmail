@@ -6,11 +6,12 @@ import UiPasswordInput from '~/components/ui/UiPasswordInput.vue'
 import UiFieldRow from '~/components/ui/UiFieldRow.vue'
 import UiAlert from '~/components/ui/UiAlert.vue'
 import UiSwitch from '~/components/ui/UiSwitch.vue'
+import BusyButton from '~/components/ui/BusyButton.vue'
 import { useAutoPersist } from '~/composables/use-autopersist'
 import { useFeedbackStore } from '~/stores/feedback'
 import { usePreferencesStore } from '~/stores/preferences'
-import { ConfigService } from '#/wvmail/services'
-import type { LLMConfig } from '~/types/config'
+import { AIAssistService, ConfigService } from '#/wvmail/services'
+import type { LLMConfig, LocalAgentInfo } from '#/wvmail/services'
 import { llmModels } from '~/composables/llm-models'
 
 const { t } = useI18n()
@@ -38,6 +39,20 @@ const form = ref({
   LLMModel: '',
   PolishLLMConfigName: '',
   PolishLLMModel: '',
+  LocalAgentEnabled: false,
+  LocalAgentPath: '',
+})
+
+const piStatus = ref<LocalAgentInfo | null>(null)
+const piDetecting = ref(false)
+const piTesting = ref(false)
+const piStatusText = computed(() => {
+  const info = piStatus.value
+  if (!info) return ''
+  if (info.available) {
+    return t('settings.aiAssistant.local_agent_ready', { version: info.version || '' })
+  }
+  return info.message || t('settings.aiAssistant.local_agent_not_found')
 })
 
 function modelListFor(configName: string): string[] {
@@ -60,6 +75,8 @@ onMounted(async () => {
       form.value.DefaultTargetLang = targetLang === 'en' ? 'en' : 'zh-CN'
       form.value.DefaultEngine = cfg.TranslationConfig.DefaultEngine || 'llm'
       form.value.DeepLAuthKey = cfg.TranslationConfig.DeepLAuthKey || ''
+      form.value.LocalAgentEnabled = cfg.TranslationConfig.LocalAgent?.Enabled === true
+      form.value.LocalAgentPath = cfg.TranslationConfig.LocalAgent?.BinaryPath || ''
     }
     llmConfigs.value = cfg.LLMConfigs || []
     const savedName = cfg.TranslationConfig?.LLMConfigName
@@ -87,6 +104,7 @@ onMounted(async () => {
   } catch (e) {
     console.error('Failed to load config', e)
   }
+  if (form.value.LocalAgentEnabled) void detectPi()
 })
 
 const persist = useAutoPersist()
@@ -105,6 +123,11 @@ async function doPersist() {
       PolishLLMConfigName: form.value.PolishLLMConfigName,
       PolishLLMModel: form.value.PolishLLMModel,
       DeepLAuthKey: form.value.DeepLAuthKey,
+      LocalAgent: {
+        Enabled: form.value.LocalAgentEnabled,
+        Kind: 'pi',
+        BinaryPath: form.value.LocalAgentPath.trim(),
+      },
     })
   } catch (e) {
     fb.error(String(e))
@@ -132,6 +155,54 @@ function onSelectPolishConfig(name: string) {
 function onSkipConfirmationChange(checked: boolean) {
   void preferences.setSkipAIAssistConfirmation(checked)
 }
+
+function onLocalAgentToggle(checked: boolean) {
+  form.value.LocalAgentEnabled = checked
+  persistNow()
+  if (checked && !form.value.LocalAgentPath.trim()) void detectPi()
+}
+
+async function detectPi() {
+  piDetecting.value = true
+  try {
+    const info = await AIAssistService.DetectPi()
+    piStatus.value = info
+    if (info.path && !form.value.LocalAgentPath.trim()) {
+      form.value.LocalAgentPath = info.path
+      persistNow()
+    }
+  } catch (error) {
+    fb.error(String(error))
+  } finally {
+    piDetecting.value = false
+  }
+}
+
+async function testPi() {
+  const path = form.value.LocalAgentPath.trim()
+  if (!path) {
+    fb.error(t('settings.aiAssistant.local_agent_no_path'))
+    return
+  }
+  piTesting.value = true
+  try {
+    const info = await AIAssistService.TestPi(path)
+    piStatus.value = info
+    if (info.available) {
+      fb.success(t('settings.aiAssistant.local_agent_test_ok'))
+    } else {
+      fb.error(
+        t('settings.aiAssistant.local_agent_test_failed', {
+          message: info.message || t('settings.aiAssistant.local_agent_not_found'),
+        }),
+      )
+    }
+  } catch (error) {
+    fb.error(String(error))
+  } finally {
+    piTesting.value = false
+  }
+}
 </script>
 
 <template>
@@ -144,7 +215,7 @@ function onSkipConfirmationChange(checked: boolean) {
       <p class="hint">{{ t('settings.aiAssistant.ai_hint') }}</p>
 
       <UiAlert
-        v-if="llmConfigs.length === 0 && form.DefaultEngine === 'llm'"
+        v-if="llmConfigs.length === 0 && form.DefaultEngine === 'llm' && !form.LocalAgentEnabled"
         class="translation-warning"
         tone="warning"
       >
@@ -164,6 +235,7 @@ function onSkipConfirmationChange(checked: boolean) {
         <UiSelect
           :options="engineOptions"
           :model-value="form.DefaultEngine"
+          :disabled="form.LocalAgentEnabled"
           width="300px"
           @update:model-value="(v) => onSelect('DefaultEngine', v)"
         />
@@ -174,7 +246,7 @@ function onSkipConfirmationChange(checked: boolean) {
           <UiSelect
             :options="llmOptions"
             :model-value="form.LLMConfigName"
-            :disabled="llmConfigs.length === 0"
+            :disabled="llmConfigs.length === 0 || form.LocalAgentEnabled"
             width="300px"
             @update:model-value="onSelectConfig"
           />
@@ -184,6 +256,7 @@ function onSkipConfirmationChange(checked: boolean) {
           <UiSelect
             :options="modelOptions"
             :model-value="form.LLMModel"
+            :disabled="form.LocalAgentEnabled"
             width="300px"
             @update:model-value="(v) => onSelect('LLMModel', v)"
           />
@@ -206,12 +279,69 @@ function onSkipConfirmationChange(checked: boolean) {
 
     <section class="surface surface--spaced">
       <header class="surface__head">
+        <h2>{{ t('settings.aiAssistant.local_agent_title') }}</h2>
+      </header>
+
+      <p class="hint">{{ t('settings.aiAssistant.local_agent_hint') }}</p>
+
+      <UiFieldRow
+        :label="t('settings.aiAssistant.local_agent_enable')"
+        :hint="t('settings.aiAssistant.local_agent_enable_hint')"
+      >
+        <UiSwitch :checked="form.LocalAgentEnabled" @update:checked="onLocalAgentToggle" />
+      </UiFieldRow>
+
+      <template v-if="form.LocalAgentEnabled">
+        <div class="row">
+          <span class="row__label">{{ t('settings.aiAssistant.local_agent_path') }}</span>
+          <input
+            v-model="form.LocalAgentPath"
+            class="input addr"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            :placeholder="t('settings.aiAssistant.local_agent_path_placeholder')"
+            :aria-label="t('settings.aiAssistant.local_agent_path')"
+            @input="persistNow"
+          />
+          <BusyButton
+            class="btn"
+            :label="t('settings.aiAssistant.local_agent_detect')"
+            :busy="piDetecting"
+            @click="detectPi"
+          />
+          <BusyButton
+            class="btn"
+            :label="t('settings.aiAssistant.local_agent_test')"
+            :busy="piTesting"
+            :disabled="!form.LocalAgentPath.trim()"
+            @click="testPi"
+          />
+        </div>
+
+        <UiAlert
+          v-if="piStatus"
+          class="pi-status"
+          :tone="piStatus.available ? 'success' : 'warning'"
+          role="status"
+        >
+          {{ piStatusText }}
+        </UiAlert>
+      </template>
+    </section>
+
+    <section class="surface surface--spaced">
+      <header class="surface__head">
         <h2>{{ t('settings.aiAssistant.polish_title') }}</h2>
       </header>
 
       <p class="hint">{{ t('settings.aiAssistant.polish_hint') }}</p>
 
-      <UiAlert v-if="llmConfigs.length === 0" class="translation-warning" tone="warning">
+      <UiAlert
+        v-if="llmConfigs.length === 0 && !form.LocalAgentEnabled"
+        class="translation-warning"
+        tone="warning"
+      >
         {{ t('settings.aiAssistant.no_llm') }}
       </UiAlert>
 
@@ -219,7 +349,7 @@ function onSkipConfirmationChange(checked: boolean) {
         <UiSelect
           :options="llmOptions"
           :model-value="form.PolishLLMConfigName"
-          :disabled="llmConfigs.length === 0"
+          :disabled="llmConfigs.length === 0 || form.LocalAgentEnabled"
           width="300px"
           @update:model-value="onSelectPolishConfig"
         />
@@ -229,6 +359,7 @@ function onSkipConfirmationChange(checked: boolean) {
         <UiSelect
           :options="polishModelOptions"
           :model-value="form.PolishLLMModel"
+          :disabled="form.LocalAgentEnabled"
           width="300px"
           @update:model-value="(v) => onSelect('PolishLLMModel', v)"
         />
@@ -256,5 +387,19 @@ function onSkipConfirmationChange(checked: boolean) {
 <style scoped>
 .translation-warning {
   margin: 14px 18px 0;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 18px;
+}
+.addr {
+  flex: 1;
+  min-width: 0;
+  max-width: 420px;
+}
+.pi-status {
+  margin: 12px 18px 0;
 }
 </style>

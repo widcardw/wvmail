@@ -91,6 +91,15 @@ type LogConfig struct {
 	MaxSizeMB int `yaml:"max_size_mb"`
 }
 
+// LocalAgentConfig selects an installed coding agent as the AI assist engine.
+// It is deliberately narrow: only Pi is supported, and the path is stored so a
+// GUI launch does not depend on the shorter PATH it inherits.
+type LocalAgentConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	Kind       string `yaml:"kind,omitempty"` // "pi"
+	BinaryPath string `yaml:"binary_path,omitempty"`
+}
+
 // TranslationConfig controls AI assistance settings. The struct and YAML block
 // keep their original names for compatibility with existing configs; the UI
 // exposes translation and compose polishing.
@@ -108,6 +117,10 @@ type TranslationConfig struct {
 	PolishLLMConfigName string `yaml:"polish_llm_config_name,omitempty"`
 	PolishLLMModel      string `yaml:"polish_llm_model,omitempty"`
 	DeepLAuthKey        string `yaml:"deepl_auth_key"` // AES-256-GCM encrypted
+	// LocalAgent, when enabled, takes over translation, summarisation and
+	// polish. The cloud LLM/DeepL selection stays in the file so turning it off
+	// restores the previous setup untouched.
+	LocalAgent LocalAgentConfig `yaml:"local_agent,omitempty"`
 }
 
 // LLMConfig represents a single LLM provider configuration.

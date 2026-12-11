@@ -214,6 +214,7 @@ const enUS = {
       no_llm: 'No LLM configuration is available. Add one in Settings → LLM first.',
       no_model: 'The selected configuration has no usable model. Complete it in Settings.',
       deepl_no_key: 'The DeepL Auth Key is not configured.',
+      pi_label: 'Pi (local agent)',
     },
     tags: {
       edit: 'Edit message tags',
@@ -273,6 +274,7 @@ const enUS = {
       generating: 'Generating',
       no_selection: 'Select text in the message body first.',
       no_llm: 'No LLM configuration is available. Add one in Settings.',
+      local_agent: 'Polishing runs through Pi on this machine (experimental); no tools and no saved session.',
       no_model: 'The selected configuration has no available model.',
       error: 'AI polish failed',
     },
@@ -754,6 +756,20 @@ const enUS = {
       llm_model: 'Model',
       ai_hint:
         'Translation can use an LLM or DeepL; summaries always use an LLM. The model here is also the default in the translation and summary dialogs.',
+      local_agent_title: 'Local agent (experimental)',
+      local_agent_hint:
+        'When enabled, translation, summaries and polish run through Pi on this machine; the LLM/DeepL choices above are ignored. Pi runs without tools, saves no session, and gets an empty temporary directory. Message text is sent through Pi to its configured model provider.',
+      local_agent_enable: 'Use Pi for AI assistance',
+      local_agent_enable_hint: 'Affects translation, summaries and compose polish only.',
+      local_agent_path: 'Pi executable',
+      local_agent_path_placeholder: 'Detect automatically, or enter a full path',
+      local_agent_detect: 'Detect',
+      local_agent_ready: 'Pi {version} found',
+      local_agent_test: 'Test',
+      local_agent_no_path: 'Set the Pi path first',
+      local_agent_not_found: 'Pi was not found',
+      local_agent_test_ok: 'Pi is ready',
+      local_agent_test_failed: 'Pi test failed: {message}',
       confirm_title: 'Privacy and confirmation',
       skip_confirm: 'Run AI actions immediately',
       skip_confirm_hint:
