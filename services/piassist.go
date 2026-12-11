@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -37,12 +38,13 @@ type LocalAgentInfo struct {
 // piCompletion is the aiCompletion implementation for `pi --print`.
 type piCompletion struct {
 	path         string
+	model        string
 	timeout      time.Duration
 	systemPrompt string
 }
 
 func (p piCompletion) Identity() string {
-	return "pi:" + p.path
+	return "pi:" + p.path + "|" + p.model
 }
 
 func (p piCompletion) Complete(prompt string, _ int) (string, error) {
@@ -88,6 +90,9 @@ func (p piCompletion) Complete(prompt string, _ int) (string, error) {
 		"--no-prompt-templates",
 		"--system-prompt", systemPrompt,
 	}
+	if strings.TrimSpace(p.model) != "" {
+		args = append(args, "--model", strings.TrimSpace(p.model))
+	}
 
 	cmd := piCommandContext(ctx, p.path, args...)
 	cmd.Dir = workDir
@@ -129,7 +134,7 @@ func (s *AIAssistService) DetectPi() (LocalAgentInfo, error) {
 // TestPi probes the binary and asks it one tiny prompt. The prompt contains no
 // mail content; it is the only way to distinguish "installed" from "signed in
 // and has a usable model".
-func (s *AIAssistService) TestPi(path string) (LocalAgentInfo, error) {
+func (s *AIAssistService) TestPi(path, model string) (LocalAgentInfo, error) {
 	cfg, err := s.loadConfig()
 	if err != nil {
 		return LocalAgentInfo{}, err
@@ -145,6 +150,7 @@ func (s *AIAssistService) TestPi(path string) (LocalAgentInfo, error) {
 
 	result, err := (piCompletion{
 		path:    info.Path,
+		model:   model,
 		timeout: 45 * time.Second,
 	}).Complete(piTestPrompt, 0)
 	if err != nil {
@@ -154,6 +160,60 @@ func (s *AIAssistService) TestPi(path string) (LocalAgentInfo, error) {
 	}
 	info.Message = fmt.Sprintf("Pi responded successfully (%s).", strings.TrimSpace(result))
 	return info, nil
+}
+
+// ListPiModels asks Pi for its model catalog. The returned values are
+// `provider/model` selectors accepted by `pi --model`; the settings page uses
+// them as datalist suggestions but still allows a hand-typed selector.
+func (s *AIAssistService) ListPiModels(path string) ([]string, error) {
+	cfg, err := s.loadConfig()
+	if err != nil {
+		return nil, err
+	}
+	configured := strings.TrimSpace(path)
+	if configured == "" {
+		configured = cfg.TranslationConfig.LocalAgent.BinaryPath
+	}
+	info := detectPi(configured)
+	if !info.Available {
+		return nil, errors.New(info.Message)
+	}
+	return listPiModels(info.Path)
+}
+
+func listPiModels(path string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := piCommandContext(ctx, path, "--list-models")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		message := strings.TrimSpace(stderr.String())
+		if message == "" {
+			message = err.Error()
+		}
+		return nil, fmt.Errorf("Pi could not list models: %s", message)
+	}
+	seen := make(map[string]struct{})
+	var models []string
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || strings.EqualFold(fields[0], "provider") {
+			continue
+		}
+		selector := fields[0] + "/" + fields[1]
+		if _, ok := seen[selector]; ok {
+			continue
+		}
+		seen[selector] = struct{}{}
+		models = append(models, selector)
+	}
+	sort.Strings(models)
+	if len(models) == 0 {
+		return nil, errors.New("Pi listed no models")
+	}
+	return models, nil
 }
 
 func detectPi(configured string) LocalAgentInfo {
@@ -184,7 +244,7 @@ func (s *AIAssistService) localAgentCompletion(cfg AppConfig) (aiCompletion, err
 	if err != nil {
 		return nil, err
 	}
-	return piCompletion{path: path, timeout: 60 * time.Second}, nil
+	return piCompletion{path: path, model: agent.Model, timeout: 60 * time.Second}, nil
 }
 
 func findPiBinary(configured string) (string, error) {

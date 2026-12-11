@@ -41,9 +41,11 @@ const form = ref({
   PolishLLMModel: '',
   LocalAgentEnabled: false,
   LocalAgentPath: '',
+  LocalAgentModel: '',
 })
 
 const piStatus = ref<LocalAgentInfo | null>(null)
+const piModels = ref<string[]>([])
 const piDetecting = ref(false)
 const piTesting = ref(false)
 const piStatusText = computed(() => {
@@ -77,6 +79,7 @@ onMounted(async () => {
       form.value.DeepLAuthKey = cfg.TranslationConfig.DeepLAuthKey || ''
       form.value.LocalAgentEnabled = cfg.TranslationConfig.LocalAgent?.Enabled === true
       form.value.LocalAgentPath = cfg.TranslationConfig.LocalAgent?.BinaryPath || ''
+      form.value.LocalAgentModel = cfg.TranslationConfig.LocalAgent?.Model || ''
     }
     llmConfigs.value = cfg.LLMConfigs || []
     const savedName = cfg.TranslationConfig?.LLMConfigName
@@ -127,6 +130,7 @@ async function doPersist() {
         Enabled: form.value.LocalAgentEnabled,
         Kind: 'pi',
         BinaryPath: form.value.LocalAgentPath.trim(),
+        Model: form.value.LocalAgentModel.trim(),
       },
     })
   } catch (e) {
@@ -171,6 +175,7 @@ async function detectPi() {
       form.value.LocalAgentPath = info.path
       persistNow()
     }
+    if (info.available) void loadPiModels()
   } catch (error) {
     fb.error(String(error))
   } finally {
@@ -186,10 +191,11 @@ async function testPi() {
   }
   piTesting.value = true
   try {
-    const info = await AIAssistService.TestPi(path)
+    const info = await AIAssistService.TestPi(path, form.value.LocalAgentModel.trim())
     piStatus.value = info
     if (info.available) {
       fb.success(t('settings.aiAssistant.local_agent_test_ok'))
+      void loadPiModels()
     } else {
       fb.error(
         t('settings.aiAssistant.local_agent_test_failed', {
@@ -201,6 +207,15 @@ async function testPi() {
     fb.error(String(error))
   } finally {
     piTesting.value = false
+  }
+}
+
+async function loadPiModels() {
+  try {
+    piModels.value = await AIAssistService.ListPiModels(form.value.LocalAgentPath.trim())
+  } catch {
+    // The datalist is a convenience; a hand-typed provider/model still works.
+    piModels.value = []
   }
 }
 </script>
@@ -319,6 +334,26 @@ async function testPi() {
           />
         </div>
 
+        <UiFieldRow
+          :label="t('settings.aiAssistant.local_agent_model')"
+          :hint="t('settings.aiAssistant.local_agent_model_hint')"
+        >
+          <input
+            v-model="form.LocalAgentModel"
+            class="input model"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+            list="pi-model-options"
+            :placeholder="t('settings.aiAssistant.local_agent_model_placeholder')"
+            :aria-label="t('settings.aiAssistant.local_agent_model')"
+            @input="persistNow"
+          />
+          <datalist id="pi-model-options">
+            <option v-for="model in piModels" :key="model" :value="model" />
+          </datalist>
+        </UiFieldRow>
+
         <UiAlert
           v-if="piStatus"
           class="pi-status"
@@ -399,7 +434,11 @@ async function testPi() {
   min-width: 0;
   max-width: 420px;
 }
+.model {
+  width: 300px;
+  max-width: 100%;
+}
 .pi-status {
-  margin: 12px 18px 0;
+  margin: 12px 18px 18px;
 }
 </style>

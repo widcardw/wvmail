@@ -98,6 +98,9 @@ type LocalAgentConfig struct {
 	Enabled    bool   `yaml:"enabled"`
 	Kind       string `yaml:"kind,omitempty"` // "pi"
 	BinaryPath string `yaml:"binary_path,omitempty"`
+	// Model is a Pi model selector (`provider/model`). Empty means "use Pi's
+	// own configured default", which is what the first version always did.
+	Model string `yaml:"model,omitempty"`
 }
 
 // TranslationConfig controls AI assistance settings. The struct and YAML block

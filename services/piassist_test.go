@@ -33,7 +33,7 @@ cat > "$PI_TEST_STDIN"
 printf 'translated text'
 `)
 
-	got, err := (piCompletion{path: bin, timeout: 5 * time.Second}).Complete("hello", 0)
+	got, err := (piCompletion{path: bin, model: "deepseek/deepseek-flash", timeout: 5 * time.Second}).Complete("hello", 0)
 	if err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
@@ -55,6 +55,8 @@ printf 'translated text'
 		"--no-context-files",
 		"--no-prompt-templates",
 		"--system-prompt",
+		"--model",
+		"deepseek/deepseek-flash",
 	} {
 		if !strings.Contains(string(args), required) {
 			t.Errorf("args %q missing %q", args, required)
@@ -100,7 +102,7 @@ func TestTestPiProbesBinaryAndPrompt(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	bin := writeFakePi(t, "printf '1.2.3\\n'\n")
 
-	info, err := NewAIAssistService(&ConfigService{}).TestPi(bin)
+	info, err := NewAIAssistService(&ConfigService{}).TestPi(bin, "")
 	if err != nil {
 		t.Fatalf("TestPi: %v", err)
 	}
@@ -109,6 +111,23 @@ func TestTestPiProbesBinaryAndPrompt(t *testing.T) {
 	}
 	if !strings.Contains(info.Message, "responded") {
 		t.Errorf("message = %q, want a successful probe report", info.Message)
+	}
+}
+
+func TestListPiModelsParsesCatalog(t *testing.T) {
+	bin := writeFakePi(t, `printf 'provider  model  context\nopenai  gpt-5  400K\ndeepseek  deepseek-flash  1M\n'`)
+	models, err := listPiModels(bin)
+	if err != nil {
+		t.Fatalf("listPiModels: %v", err)
+	}
+	want := []string{"deepseek/deepseek-flash", "openai/gpt-5"}
+	if len(models) != len(want) {
+		t.Fatalf("models = %v, want %v", models, want)
+	}
+	for i := range want {
+		if models[i] != want[i] {
+			t.Errorf("models[%d] = %q, want %q", i, models[i], want[i])
+		}
 	}
 }
 

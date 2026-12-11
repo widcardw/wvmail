@@ -76,7 +76,12 @@ translation_config:
     enabled: true
     kind: pi
     binary_path: /Users/me/.local/bin/pi
+    model: deepseek/deepseek-flash
 ```
+
+`model` is optional: an empty value keeps Pi's own configured default. The
+settings card offers `pi --list-models` selectors as datalist suggestions but
+still accepts a hand-typed `provider/model` string.
 
 When `enabled` is true it takes precedence over the LLM/DeepL selection for
 translation, summary and compose polish; turning it off restores the previous
@@ -87,8 +92,11 @@ inherits a much shorter PATH than a terminal.
 
 - `DetectPi` checks the configured path, `PATH`, and common install locations
   (`~/.local/bin`, `~/.pi/agent/bin`, Homebrew prefixes).
+- `ListPiModels` runs `pi --list-models` and turns its `provider model` table
+  into `provider/model` selectors for the settings datalist.
 - `TestPi` runs `pi --version` and one tiny `--print` prompt (no mail content)
-  to distinguish “installed” from “has a usable model”.
+  to distinguish “installed” from “has a usable model”; it passes the selected
+  model when one is configured.
 - `piCompletion` runs one shot with:
   `--print --no-session --no-tools --no-extensions --no-mcp --no-skills
   --no-context-files --no-prompt-templates --system-prompt …`.
@@ -110,5 +118,5 @@ model choice are never read by wvmail; only the local binary is invoked.
 response caching, per-model cache separation, and the confirmation preference
 round-trip. `services/piassist_test.go` covers the one-shot argument list
 (including every no-tools/no-session flag), stdin prompt delivery, timeout,
-empty output, version probing, `TestPi`, and a configured Pi producing
-answers for translation, summary and polish. Frontend checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`.
+empty output, version probing, model-catalog parsing, `TestPi`, and a
+configured Pi producing answers for translation, summary and polish. Frontend checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`.
