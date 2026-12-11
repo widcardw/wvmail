@@ -1,10 +1,12 @@
 {
 	"fixed": {
-		"file_version": "0.0.1"
+		"file_version": "0.0.3",
+		"product_version": "0.0.3"
 	},
 	"info": {
-		"0000": {
-			"ProductVersion": "0.0.1",
+		"0409": {
+			"FileVersion": "0.0.3",
+			"ProductVersion": "0.0.3",
 			"CompanyName": "widcardw",
 			"FileDescription": "A mail client that just works",
 			"LegalCopyright": "(c) 2026, widcardw",

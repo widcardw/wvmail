@@ -12,7 +12,7 @@ import { useAutoPersist } from '~/composables/use-autopersist'
 const { t } = useI18n()
 const fb = useFeedbackStore()
 const repositoryURL = 'https://github.com/widcardw/wvmail'
-const version = '0.0.1'
+const version = '0.0.3'
 
 const logConfig = ref({
   Level: 'info',
