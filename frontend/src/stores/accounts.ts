@@ -203,9 +203,13 @@ export const useAccountsStore = defineStore('accounts', () => {
   const currentTotal = computed(() => {
     if (searchStore.searchActive) return searchStore.searchTotal
     if (smartFolder.value) {
-      // A smart folder shows the current page; the loaded rows may span several.
+      // The aggregate loads a bounded window per account (SMART_FOLDER_PAGE,
+      // capped at SMART_FOLDER_MAX) and keeps that whole window in smartEmails.
+      // The list shows 20 rows at a time, so the pager must count the loaded
+      // window — not just the rows on the current page, which made every smart
+      // folder look like a single page with no pager at all.
       if (tagFilterActive.value) return smartTagFilterTotal.value
-      return Math.min(smartEmails.value.length, smartCurrentPage.value * pageSize)
+      return smartEmails.value.length
     }
     const key = `${selectedAccountId.value}:${selectedFolder.value}`
     // Tag-filtered folder queries are paginated by message, like search and
