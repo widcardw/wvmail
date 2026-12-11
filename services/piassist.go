@@ -110,6 +110,9 @@ func (p piCompletion) Complete(prompt string, _ int) (string, error) {
 		if message == "" {
 			message = runErr.Error()
 		}
+		if strings.Contains(message, "env: node: No such file or directory") {
+			message += " (Pi needs Node.js; install Node or make it available on PATH)"
+		}
 		return "", fmt.Errorf("Pi failed: %s", message)
 	}
 
@@ -351,12 +354,119 @@ func probePi(path string) (string, error) {
 	return strings.SplitN(version, "\n", 2)[0], nil
 }
 
+// piEnv makes the child see the Node.js that Pi's launcher needs. A packaged
+// macOS app does not inherit the terminal PATH, so `env node` in Pi's shebang
+// fails even though Pi works from a shell. Pi's managed installer may ship its
+// own node under ~/.local/share/pi-node; otherwise use fnm/nvm/Homebrew/Volta
+// locations, then the inherited PATH as a last resort.
+func piEnv() []string {
+	env := os.Environ()
+	nodeDir := findNodeDir()
+	if nodeDir == "" {
+		return env
+	}
+	pathValue := os.Getenv("PATH")
+	if pathHasDir(pathValue, nodeDir) {
+		return env
+	}
+	nextPath := nodeDir
+	if pathValue != "" {
+		nextPath += string(os.PathListSeparator) + pathValue
+	}
+	for i, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, "PATH") {
+			env[i] = key + "=" + nextPath
+			return env
+		}
+	}
+	return append(env, "PATH="+nextPath)
+}
+
+func pathHasDir(pathValue, dir string) bool {
+	for _, entry := range filepath.SplitList(pathValue) {
+		if filepath.Clean(entry) == filepath.Clean(dir) {
+			return true
+		}
+	}
+	return false
+}
+
+func findNodeDir() string {
+	if resolved, err := exec.LookPath("node"); err == nil && isExecutableFile(resolved) {
+		return filepath.Dir(resolved)
+	}
+
+	home, _ := os.UserHomeDir()
+	candidates := make([]string, 0, 12)
+	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
+		candidates = append(candidates, filepath.Join(dataHome, "pi-node", "current", "bin", "node"))
+	}
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "share", "pi-node", "current", "bin", "node"),
+			filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin", "node"),
+			filepath.Join(home, ".volta", "bin", "node"),
+			filepath.Join(home, ".asdf", "shims", "node"),
+			filepath.Join(home, ".local", "bin", "node"),
+		)
+	}
+	candidates = append(candidates,
+		"/opt/homebrew/bin/node",
+		"/usr/local/bin/node",
+		"/usr/bin/node",
+	)
+	for _, candidate := range candidates {
+		if isExecutableFile(candidate) {
+			return filepath.Dir(candidate)
+		}
+	}
+
+	if home != "" {
+		for _, pattern := range []string{
+			filepath.Join(home, ".local", "share", "fnm", "node-versions", "*", "installation", "bin", "node"),
+			filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node"),
+		} {
+			matches, _ := filepath.Glob(pattern)
+			sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+			for _, candidate := range matches {
+				if isExecutableFile(candidate) {
+					return filepath.Dir(candidate)
+				}
+			}
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		programFiles := os.Getenv("ProgramFiles")
+		localAppData := os.Getenv("LOCALAPPDATA")
+		candidates := make([]string, 0, 2)
+		if programFiles != "" {
+			candidates = append(candidates, filepath.Join(programFiles, "nodejs", "node.exe"))
+		}
+		if localAppData != "" {
+			candidates = append(candidates, filepath.Join(localAppData, "Programs", "nodejs", "node.exe"))
+		}
+		for _, candidate := range candidates {
+			if isExecutableFile(candidate) {
+				return filepath.Dir(candidate)
+			}
+		}
+	}
+	return ""
+}
+
 func piCommandContext(ctx context.Context, path string, args ...string) *exec.Cmd {
+	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		switch strings.ToLower(filepath.Ext(path)) {
 		case ".cmd", ".bat":
-			return exec.CommandContext(ctx, "cmd", append([]string{"/c", path}, args...)...)
+			cmd = exec.CommandContext(ctx, "cmd", append([]string{"/c", path}, args...)...)
 		}
 	}
-	return exec.CommandContext(ctx, path, args...)
+	if cmd == nil {
+		cmd = exec.CommandContext(ctx, path, args...)
+	}
+	cmd.Env = piEnv()
+	return cmd
 }

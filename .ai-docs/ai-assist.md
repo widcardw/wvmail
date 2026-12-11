@@ -127,6 +127,11 @@ PATH than a terminal.
 - `--no-tools` is a security boundary, not a convenience: email text is
   untrusted and Pi's defaults include bash/edit/write. The other flags keep
   project instructions, extensions, MCP and session logs out of the answer.
+The packaged app does not inherit a terminal PATH, and Pi's launcher uses
+`/usr/bin/env node`. `piEnv` therefore probes Pi's managed Node, fnm/nvm,
+Volta/asdf and Homebrew locations and prepends the first executable Node
+directory to the child's PATH; without it a packaged build fails with
+`env: node: No such file or directory` even though Pi works in a shell.
 
 The settings card lives in **Settings → AI Assistance** and is intentionally
 not a top-level page. The page has three provider/model rows (translation,

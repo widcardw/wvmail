@@ -202,3 +202,30 @@ func TestAIAssistAllOperationsUseConfiguredPi(t *testing.T) {
 		}
 	}
 }
+
+func TestPiEnvAddsManagedNodeToPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX PATH check")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	nodePath := filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin", "node")
+	if err := os.MkdirAll(filepath.Dir(nodePath), 0o755); err != nil {
+		t.Fatalf("mkdir node dir: %v", err)
+	}
+	if err := os.WriteFile(nodePath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("write fake node: %v", err)
+	}
+
+	env := piEnv()
+	pathValue := ""
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") {
+			pathValue = strings.TrimPrefix(entry, "PATH=")
+		}
+	}
+	if !pathHasDir(pathValue, filepath.Dir(nodePath)) {
+		t.Fatalf("PATH %q does not contain %q", pathValue, filepath.Dir(nodePath))
+	}
+}
