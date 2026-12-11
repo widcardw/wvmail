@@ -130,6 +130,7 @@ function modelOptionsFor(key: string) {
 const translationModelOptions = computed(() => modelOptionsFor(form.value.TranslationProvider))
 const summaryModelOptions = computed(() => modelOptionsFor(form.value.SummaryProvider))
 const polishModelOptions = computed(() => modelOptionsFor(form.value.PolishProvider))
+const localAgentModelOptions = computed(() => modelOptionsFor('pi'))
 
 function onTargetLang(value: string) {
   form.value.DefaultTargetLang = value
@@ -186,6 +187,11 @@ function ensureLLMSelection(providerField: string, modelField: string) {
   }
 }
 
+function onLocalAgentModel(value: string) {
+  form.value.LocalAgentModel = value
+  persistNow()
+}
+
 function onDeepLKey(event: Event) {
   form.value.DeepLAuthKey = (event.target as HTMLInputElement).value
   persistNow()
@@ -204,7 +210,7 @@ onMounted(async () => {
       form.value.DeepLAuthKey = cfg.TranslationConfig.DeepLAuthKey || ''
       form.value.LocalAgentEnabled = cfg.TranslationConfig.LocalAgent?.Enabled === true
       form.value.LocalAgentPath = cfg.TranslationConfig.LocalAgent?.BinaryPath || ''
-      form.value.LocalAgentModel = cfg.TranslationConfig.LocalAgent?.Model || ''
+      form.value.LocalAgentModel = cfg.TranslationConfig.LocalAgent?.Model || PI_DEFAULT_MODEL
 
       form.value.TranslationProvider = normalizeProviderKey(
         providerKeyFrom(cfg.TranslationConfig.TranslationProvider),
@@ -295,7 +301,10 @@ async function doPersist() {
         Enabled: form.value.LocalAgentEnabled,
         Kind: 'pi',
         BinaryPath: form.value.LocalAgentPath.trim(),
-        Model: form.value.LocalAgentModel.trim(),
+        Model:
+          form.value.LocalAgentModel === PI_DEFAULT_MODEL
+            ? ''
+            : form.value.LocalAgentModel.trim(),
       },
     })
   } catch (e) {
@@ -340,7 +349,9 @@ async function testPi() {
   }
   piTesting.value = true
   try {
-    const info = await AIAssistService.TestPi(path, form.value.LocalAgentModel.trim())
+    const model =
+      form.value.LocalAgentModel === PI_DEFAULT_MODEL ? '' : form.value.LocalAgentModel.trim()
+    const info = await AIAssistService.TestPi(path, model)
     piStatus.value = info
     if (info.available) {
       fb.success(t('settings.aiAssistant.local_agent_test_ok'))
@@ -554,20 +565,12 @@ async function loadPiModels() {
           :label="t('settings.aiAssistant.local_agent_model')"
           :hint="t('settings.aiAssistant.local_agent_model_hint')"
         >
-          <input
-            v-model="form.LocalAgentModel"
-            class="input model"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            list="pi-model-options"
-            :placeholder="t('settings.aiAssistant.local_agent_model_placeholder')"
-            :aria-label="t('settings.aiAssistant.local_agent_model')"
-            @input="persistNow"
+          <UiSelect
+            :options="localAgentModelOptions"
+            :model-value="form.LocalAgentModel"
+            width="300px"
+            @update:model-value="onLocalAgentModel"
           />
-          <datalist id="pi-model-options">
-            <option v-for="model in piModels" :key="model" :value="model" />
-          </datalist>
         </UiFieldRow>
 
         <UiAlert
@@ -613,10 +616,6 @@ async function loadPiModels() {
   flex: 1;
   min-width: 0;
   max-width: 420px;
-}
-.model {
-  width: 300px;
-  max-width: 100%;
 }
 .pi-status {
   margin: 12px 18px 18px;
